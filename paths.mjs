@@ -62,3 +62,23 @@ export function discoverConfig({ userDataDir = desktopUserDataDir(), env = proce
   }
   return undefined
 }
+
+// The desktop app registers the install and stores its device id in the
+// account-independent sts directory. Some gateway model backends (observed
+// 2026-11-19: qwen4-max) reject chat requests that lack a real
+// X-Dumate-Device-Id with 400 "required headers invalid", and a made-up value
+// is rejected the same way, so only the desktop app's own id may be sent.
+// The file lives beside device_info.json, not under an account directory.
+export function readDeviceId({ userDataDir = desktopUserDataDir(), env = process.env } = {}) {
+  const override = String(env.DUMATE_DEVICE_ID ?? "").trim()
+  if (override) return override
+  try {
+    const data = JSON.parse(
+      readFileSync(join(userDataDir, "qianfan_desk_xdg", "data", "sts", "device_id.json"), "utf8"),
+    )
+    const id = typeof data?.device_id === "string" ? data.device_id.trim() : ""
+    return /^[A-Za-z0-9|.:_-]{1,200}$/.test(id) ? id : ""
+  } catch {
+    return ""
+  }
+}
