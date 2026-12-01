@@ -537,30 +537,57 @@ export const DuMatePlugin = async (input = {}) => {
           const used = parseFloat(overview.usedPoints) || 0
           const packs = [...(overview.subscription ?? []), ...(overview.incremental ?? [])]
           let soonest = null
+          const daily = new Map()
           for (const p of packs) {
-            if (p?.status !== "active") continue
+            // An active pack can be partly spent. Its own remainder, never
+            // its face value, is what can still expire.
+            const remaining = Math.max(0, (parseFloat(p?.totalPoints) || 0) - (parseFloat(p?.usedPoints) || 0))
             // expireDate can be null on never-expiring packs — Number(null)*1000
             // would yield 1970, so guard it.
-            const expMs = p.expireDate == null ? NaN : Number(p.expireDate) * 1000
+            const expMs = p?.expireDate == null ? NaN : Number(p.expireDate) * 1000
+            if (p?.source === "daily_login_grant" && Number.isFinite(expMs) && expMs > 0) {
+              const d = daily.get(expMs) ?? { ms: expMs, used: 0, total: 0, remaining: 0 }
+              d.used += parseFloat(p?.usedPoints) || 0
+              d.total += parseFloat(p?.totalPoints) || 0
+              d.remaining += remaining
+              daily.set(expMs, d)
+            }
+            if (p?.status !== "active" || remaining <= 0) continue
             if (!Number.isFinite(expMs) || expMs <= 0) continue
-            if (!soonest || expMs < soonest.ms) soonest = { ms: expMs, points: parseFloat(p.totalPoints) || 0 }
+            if (!soonest || expMs < soonest.ms) soonest = { ms: expMs, points: remaining }
+            else if (expMs === soonest.ms) soonest.points += remaining
           }
+          const windows = []
+          if (daily.size) {
+            const d = [...daily.values()].sort((a, b) => a.ms - b.ms)[0]
+            windows.push({
+              name: "Daily login",
+              used: d.total > 0 ? (100 * d.used) / d.total : 0,
+              display: `${d.used.toFixed(2)} / ${d.total.toFixed(2)} · 今日剩 ${d.remaining.toFixed(2)}`,
+              amount: d.used,
+              limit: d.total,
+              unit: "points",
+              ...(d.remaining > 0 ? { runsOutAt: new Date(d.ms).toISOString(), runsOut: d.remaining } : {}),
+              // This is a view of packs already included in Points, not an
+              // additional balance or a second pool for routing to count.
+              aside: true,
+            })
+          }
+          windows.push({
+            name: "Points",
+            used: total > 0 ? (100 * used) / total : 0,
+            display: `${used.toFixed(2)} / ${total.toFixed(2)}`,
+            amount: used,
+            limit: total,
+            unit: "points",
+            ...(soonest
+              ? { runsOutAt: new Date(soonest.ms).toISOString(), runsOut: Math.min(Math.max(0, total - used), soonest.points) }
+              : {}),
+          })
           return {
             plan: info && info.totalTimes ? `已签到 ${info.totalTimes} 天` : "Free",
             balance: `${(total - used).toFixed(2)} 积分`,
-            windows: [
-              {
-                name: "Points",
-                used: total > 0 ? (100 * used) / total : 0,
-                display: `${used.toFixed(2)} / ${total.toFixed(2)}`,
-                amount: used,
-                limit: total,
-                unit: "points",
-                ...(soonest
-                  ? { runsOutAt: new Date(soonest.ms).toISOString(), runsOut: Math.min(total - used, soonest.points) }
-                  : {}),
-              },
-            ],
+            windows,
             user: auth.name || auth.accountId || "DuMate",
             signIn: "kept",
           }
