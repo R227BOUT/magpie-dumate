@@ -174,8 +174,8 @@ nothing is installed"），所以以后改 `index.mjs` 只要重载就生效，�
 ## 测试
 
 ```bash
-node run-tests.mjs --quick   # 21 个离线套件，不联网不耗积分（约 2 分钟）
-node run-tests.mjs           # 全部 33 套件（真实调用网关，消耗少量积分）
+node run-tests.mjs --quick   # 22 个离线套件，不联网不耗积分（约 2 分钟）
+node run-tests.mjs           # 全部 34 套件（真实调用网关，消耗少量积分）
 node run-tests.mjs test-smoke test-stress   # 只跑指定套件
 node run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（秒级）
 ```
@@ -202,6 +202,7 @@ node run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（
 | test-token-lifecycle | token 单飞 / 刷新边界 / 异常形态 |
 | test-delivery-review | 交付链审查（指引/文档/报错/路径） |
 | test-edge-cases | 401 自愈 / windows 计算 / null 字段 |
+| test-daily-quota | 每日积分包 / 今日用量 / 分包到期剩余 |
 | test-bug-regression | 已修 bug 的回归哨兵（6 个专杀用例） |
 | test-determinism | 跨套件确定性（两轮签名比对） |
 | test-upgrade-compat | 旧 seat / 脏 cookie / getAuth 抛错防御 |
@@ -358,6 +359,6 @@ V4.1 的推理档位统一为 `none / low / high / max`，插件只对 `deepseek
 - 安装说明补齐「`magpie` 不在 PATH」这一最常见失败：绿色版默认不进 PATH，给出完整路径调用与写 PATH 两种做法。
   （不要为了省事把 exe 改名成 `magpie.exe`：GUI 的 WebView2 用户数据目录按 exe 文件名生成，
   改名会让 `%APPDATA%\magpie-windows-amd64.exe` 被弃用，登录态与缓存看起来"消失"。）
-- 测试体系：33 个套件（21 个离线套件、不联网零积分；另 12 个联网套件真实调用网关），
+- 测试体系：34 个套件（22 个离线套件、不联网零积分；另 12 个联网套件真实调用网关），
   含 11 个已修 bug 的回归哨兵、性能基线、安全审查、隐私审计、确定性验证、文档一致性守门。
   套件数量由 `test-docs-audit` 断言把守；用例数随迭代变化，以 runner 输出为准。
