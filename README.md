@@ -174,8 +174,8 @@ nothing is installed"），所以以后改 `index.mjs` 只要重载就生效，�
 ## 测试
 
 ```bash
-node run-tests.mjs --quick   # 21 个离线套件，不联网不耗积分（约 2 分钟）
-node run-tests.mjs           # 全部 33 套件（真实调用网关，消耗少量积分）
+node run-tests.mjs --quick   # 22 个离线套件，不联网不耗积分（约 2 分钟）
+node run-tests.mjs           # 全部 34 套件（真实调用网关，消耗少量积分）
 node run-tests.mjs test-smoke test-stress   # 只跑指定套件
 node run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（秒级）
 ```
@@ -198,6 +198,7 @@ node run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（
 | test-checkin-branches | checkin 五分支（fetch mock） |
 | test-desktop-paths | 桌面登录路径矩阵 + auth.json 容错 |
 | test-macos-paths | 三平台路径 / 覆盖优先级 / 激活账号定位 / 目录注入防护 |
+| test-device-id | 网关设备头读取矩阵 / env 覆盖 / memo / qwen4-max 400 回归哨兵 |
 | test-model-catalog | 模型元数据隔离 / 别名去重 / 快照回退 / V4.1 推理档位 |
 | test-token-lifecycle | token 单飞 / 刷新边界 / 异常形态 |
 | test-delivery-review | 交付链审查（指引/文档/报错/路径） |
@@ -292,6 +293,35 @@ V4.1 的推理档位统一为 `none / low / high / max`，插件只对 `deepseek
 | `dumate-svc.baidu.com/gateway/apis/v1/chat/completions` | POST | 模型调用（消耗积分） |
 
 ## 变更记录
+
+### 0.3.1（2026-11-19 修复 qwen4-max 等 400 "required headers invalid"）
+
+问题表现：插件直连网关时，`qwen4-max` 等模型必现 `400 required headers invalid`（0.1s 秒拒），
+而 `deepseek-v41-flash` / `glm-53` / `kimi-k3` / `qwen3.8-max` 同头同请求体全部 200。
+定位过程（全部可复现）：绕过 magpie 直连上游 + 头/请求体二分 + 借桌面端本地代理对照。
+
+- 🔴 **根因**：网关部分模型后端（qwen4-max 一族）校验桌面客户端头——缺**真实**
+  `X-Dumate-Device-Id` + `X-Dumate-Prd-Source: personal` 即 400。桌面端自己的请求
+  全部经本地代理（`127.0.0.1:<动态端口>/api/qianfanproxy/`）转发，代理自动补这两个头，
+  所以桌面里一切正常、插件直连一碰就拒。
+- **假值无效**：`X-Dumate-Device-Id` 传编造值与缺头同样 400（服务端验真），
+  `X-Dumate-Prd-Source: enterprise` 则 401（错路由）——所以插件只发桌面数据目录里
+  `qianfan_desk_xdg/data/sts/device_id.json` 的**真实值**，读不到就跳过该头，
+  绝不造假值；无桌面安装的机器上宽松模型照常可用。
+- **实现**：`paths.mjs` 新增 `readDeviceId()`（账号无关的 sts 目录、
+  `DUMATE_DEVICE_ID` 环境变量逃生口、七种异常形态一律空串）；`index.mjs` 的 loader
+  网关转发段在 `Authorization` 之后补 `X-Dumate-Prd-Source` 与（有真实值时的）
+  `X-Dumate-Device-Id`，进程内 memo 一次。
+- **二分实证**：四头全复刻 200 → 仅 device-id 400 → device+clientType 400 →
+  三头组合 C1/C2（都含 device-id+prd-source）200、C3/C4（各缺其一）400 →
+  **最小必需对 = 真实 X-Dumate-Device-Id + X-Dumate-Prd-Source: personal**；
+  带上这对后四个对照模型回归全 200，无副作用。
+- **顺带查证**：UA 版本（1.0.82→1.0.92）、`dumate-version`、`X-Dumate-Client-Type`、
+  `X-Dumate-Channel`、`X-Dumate-Token`、Cookie/csrftoken 全头、HTTP/2、
+  stream/thinking 请求体变体——**全部与本 bug 无关**（逐一排除）。
+- **新离线套件 `test-device-id`**（6 项）：正常读取 / 七种异常降级 / env 覆盖 / memo /
+  回归哨兵（index.mjs 必须含两个头 + 顺序断言）/ 本机真实安装探测（无桌面装机器 SKIP）。
+- `package.json` 升 0.3.1。
 
 ### 0.3.0（2026-11-13 修复 macOS 登录识别 + 导入真实模型清单）
 

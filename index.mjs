@@ -25,12 +25,12 @@
 import { createDecipheriv } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
-import { desktopUserDataDir } from "./paths.mjs"
+import { desktopUserDataDir, readDeviceId } from "./paths.mjs"
 import { loadModels } from "./models.mjs"
 import { normalizeReasoningBody } from "./reasoning.mjs"
 
 const PROVIDER_ID = "dumate"
-const PROVIDER_NAME = "百度搭子 DuMate"
+const PROVIDER_NAME = "DuMate"
 
 const CONSOLE_BASE = "https://console.bce.baidu.com"
 const LOGIN_URL = "https://login.bce.baidu.com/?from=oa_dumate&redirect=https%3A%2F%2Fconsole.bce.baidu.com%2F"
@@ -151,6 +151,16 @@ function readDesktopLogin() {
   } catch {
     return null
   }
+}
+
+// The gateway device header's value, read once per process: the id never
+// changes while magpie runs, and when no desktop install exists there is no
+// real value at all — the header must be skipped, never faked (the upstream
+// validates it; a fabricated id is rejected exactly like a missing one).
+let cachedDeviceId
+function deviceInstanceId() {
+  if (cachedDeviceId === undefined) cachedDeviceId = readDeviceId()
+  return cachedDeviceId
 }
 
 // ---- Cookie helpers (replicates DuMate's utils/cookie.js exactly) ----------
@@ -481,6 +491,15 @@ export const DuMatePlugin = async (input = {}) => {
             const headers = new Headers(init?.headers ?? req?.headers)
             headers.set("Authorization", `Bearer ${cred.token}`)
             headers.set("Content-Type", "application/json")
+            // Some gateway model backends validate the desktop client headers
+            // (observed 2026-11-19: qwen4-max → 400 "required headers invalid"
+            // without them, while deepseek/glm/kimi accept a bare token). The
+            // desktop's own local proxy always sends these, so replicate them:
+            // a real device id (skipped, never faked, when no desktop install
+            // exists) plus the personal-edition marker of this plugin's quota.
+            headers.set("X-Dumate-Prd-Source", "personal")
+            const deviceId = deviceInstanceId()
+            if (deviceId) headers.set("X-Dumate-Device-Id", deviceId)
             headers.delete("x-api-key")
             headers.delete("content-length")
             const res = await fetch(req ? req.url : input, {
@@ -760,6 +779,8 @@ export const _internal = {
   buildCookieHeader,
   extractCsrfToken,
   readDesktopLogin,
+  readDeviceId,
+  deviceInstanceId,
   desktopUserDataDir,
   iconFromPluginDir,
   iconFromDesktopApp,
