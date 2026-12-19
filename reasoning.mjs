@@ -5,6 +5,8 @@
 // "high" resolve to the same upstream strength. The four UI levels are kept so
 // switching providers does not lose the selection, but this does NOT claim the
 // upstream offers four distinct reasoning budgets.
+const AUTO_MODELS = new Set(["model-text", "dm-auto-model/text.L0"])
+const MODEL_ALIASES = new Map([["ernie-4.5-turbo-vl-32k", "model-text"]])
 export function normalizeReasoningBody(body) {
   let text
   if (typeof body === "string") text = body
@@ -12,7 +14,31 @@ export function normalizeReasoningBody(body) {
   else return body
   let request
   try { request = JSON.parse(text) } catch { return body }
-  if (request?.model !== "deepseek-v41-flash" || !["none", "low", "high", "max"].includes(request.reasoning_effort)) return body
+
+  let changed = false
+  const alias = MODEL_ALIASES.get(request?.model)
+  if (alias) {
+    request.model = alias
+    changed = true
+  }
+
+  if (AUTO_MODELS.has(request?.model)) {
+    const hasExplicitThinking = request.thinking !== undefined || request.enable_thinking !== undefined
+    if (!hasExplicitThinking && request.reasoning_effort === undefined) {
+      request.thinking = { type: "disabled" }
+      request.enable_thinking = false
+      changed = true
+    } else if (request.reasoning_effort === "none") {
+      delete request.reasoning_effort
+      request.thinking = { ...request.thinking, type: "disabled" }
+      request.enable_thinking = false
+      changed = true
+    }
+  }
+
+  if (request?.model !== "deepseek-v41-flash" || !["none", "low", "high", "max"].includes(request.reasoning_effort)) {
+    return changed ? JSON.stringify(request) : body
+  }
 
   const enabled = request.reasoning_effort !== "none"
   if (!enabled) delete request.reasoning_effort

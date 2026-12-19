@@ -183,13 +183,34 @@ try {
     const r = JSON.parse(normalizeReasoningBody(base(lv)))
     if (r.reasoning_effort !== lv || r.enable_thinking !== true) throw new Error(lv + " 被改写")
   }
-  const other = base("none").replace("deepseek-v41-flash", "model-text")
+  const other = base("none").replace("deepseek-v41-flash", "unrelated-model")
   if (normalizeReasoningBody(other) !== other) throw new Error("非 V4.1 模型被改写")
   if (normalizeReasoningBody("not-json") !== "not-json") throw new Error("非 JSON 被改写")
   ok("四档映射正确，其他模型与非 JSON 请求不受影响")
 } catch (e) { fail("推理档位", e) }
 
-console.log("[C12] 重定向策略：不跟随但保留 3xx，坏凭据仍能判为登录失效")
+console.log("[C12] 自动路由正文兼容与旧模型别名")
+try {
+  const alias = JSON.parse(normalizeReasoningBody(JSON.stringify({ model: "ernie-4.5-turbo-vl-32k", messages: [] })))
+  if (alias.model !== "model-text" || alias.thinking?.type !== "disabled" || alias.enable_thinking !== false) {
+    throw new Error("旧模型别名未映射到可用自动路由")
+  }
+  for (const modelId of ["model-text", "dm-auto-model/text.L0"]) {
+    const normalized = JSON.parse(normalizeReasoningBody(JSON.stringify({ model: modelId, messages: [] })))
+    if (normalized.thinking?.type !== "disabled" || normalized.enable_thinking !== false) {
+      throw new Error(modelId + " 默认思考未关闭")
+    }
+  }
+  const explicit = JSON.stringify({ model: "model-text", thinking: { type: "enabled" }, messages: [] })
+  if (normalizeReasoningBody(explicit) !== explicit) throw new Error("显式思考设置被覆盖")
+  const none = JSON.parse(normalizeReasoningBody(JSON.stringify({ model: "model-text", reasoning_effort: "none", messages: [] })))
+  if (none.reasoning_effort !== undefined || none.thinking?.type !== "disabled" || none.enable_thinking !== false) {
+    throw new Error("none 未转换为显式关闭思考")
+  }
+  ok("旧模型名映射、自动路由正文、显式思考设置均正确")
+} catch (e) { fail("自动路由兼容", e) }
+
+console.log("[C13] 重定向策略：不跟随但保留 3xx，坏凭据仍能判为登录失效")
 try {
   const src = readFileSync(new URL("./index.mjs", import.meta.url), "utf8")
   const manual = (src.match(/redirect:\s*"manual"/g) ?? []).length
