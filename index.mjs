@@ -39,6 +39,11 @@ const GATEWAY_BASE = "https://dumate-svc.baidu.com/gateway/apis/v1"
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) DuMate/1.0.82 Chrome/130.0.0.0 Electron/33.0.0 Safari/537.36"
 
+const DESKTOP_HEADERS = Object.freeze({
+  "dumate-version": String(process.env.DUMATE_APP_VERSION ?? "").trim() || "1.0.102",
+  "X-Dumate-Client-Type": "desktop",
+})
+
 const TOKEN_TTL_MS = 60 * 60 * 1000 // refresh token hourly; server gives ~14h
 
 // Fallback model catalog (gateway has no /models endpoint). model-text is the
@@ -253,6 +258,7 @@ async function consoleGet(path, cookieStr) {
     headers: {
       Cookie: cookieStr,
       "User-Agent": UA,
+      ...DESKTOP_HEADERS,
       Accept: "application/json",
       Referer: `${CONSOLE_BASE}/`,
     },
@@ -291,6 +297,7 @@ async function consolePost(path, body, cookies) {
       Cookie: cookieStr,
       csrftoken,
       "User-Agent": UA,
+      ...DESKTOP_HEADERS,
       Accept: "application/json",
     },
     body: JSON.stringify(body ?? {}),

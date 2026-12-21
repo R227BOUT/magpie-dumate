@@ -26,6 +26,7 @@ const hooks = await DuMatePlugin({})
 console.log("[K1] 未签 → POST → hasIssued=true → claimed + delta 积分")
 try {
   let posted = false
+  const requestHeaders = []
   const r = await withFetch([
     ["loginBonusInfo", () => json({ code: 0, success: true, result: { hasIssued: false, totalPoints: "1000", totalTimes: 5 } })],
     ["loginBonus", () => { posted = true; return json({ code: 0, success: true, result: true }) }],
@@ -34,6 +35,7 @@ try {
     let call = 0
     globalThis.fetch = async (input, init = {}) => {
       const url = typeof input === "string" ? input : input.url
+      requestHeaders.push(new Headers(init.headers))
       if (url.includes("loginBonusInfo")) {
         call++
         return call === 1
@@ -46,6 +48,11 @@ try {
     return hooks.auth.checkin(getAuth)
   })
   if (!posted) throw new Error("loginBonus POST 未发出")
+  if (requestHeaders.length !== 3) throw new Error("请求数=" + requestHeaders.length + "（应 3）")
+  for (const headers of requestHeaders) {
+    if (headers.get("dumate-version") !== "1.0.102") throw new Error("缺 dumate-version: " + headers.get("dumate-version"))
+    if (headers.get("x-dumate-client-type") !== "desktop") throw new Error("缺 X-Dumate-Client-Type: " + headers.get("x-dumate-client-type"))
+  }
   if (r.outcome !== "claimed") throw new Error("outcome=" + r.outcome)
   if (r.credit !== 50) throw new Error("credit=" + r.credit + "（应 50，不是硬编码 500）")
   if (!/签/.test(r.message ?? "")) throw new Error("message 缺少签到提示")
