@@ -122,3 +122,83 @@ export function loadModels({ sourcePath, snapshotPath, stateDir, userDataDir, en
     return {}
   }
 }
+
+// ---- Gateway model permissions ---------------------------------------------
+// GET /gateway/apis/v1/models lists only the models the account may call.
+// DuMate's opencode.json catalog is the app's full display list: entries the
+// account has no permission for answer 403 model_access_denied, so routing to
+// them only burns an attempt and puts the account in backoff. The gateway list
+// is cached per account under magpie's own state dir (never inside DuMate's
+// files) so the model picker only offers models that actually work.
+
+export const ALLOWED_TTL_MS = 6 * 60 * 60 * 1000
+const ALLOWED_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+const ALLOWED_STORE_NAME = "models.allowed.json"
+
+export function allowedStorePath({ stateDir, env = process.env } = {}) {
+  const store = stateDir || join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "magpie")
+  return join(store, SNAPSHOT_DIR_NAME, ALLOWED_STORE_NAME)
+}
+
+export function readAllowedStore(options = {}) {
+  try {
+    const raw = JSON.parse(readFileSync(allowedStorePath(options), "utf8"))
+    if (raw?.schema !== 1 || !raw.accounts || typeof raw.accounts !== "object" || Array.isArray(raw.accounts)) return null
+    return raw
+  } catch {
+    return null
+  }
+}
+
+function writeAllowedStore(options, store) {
+  const path = allowedStorePath(options)
+  const temp = `${path}.${randomUUID()}.tmp`
+  try {
+    mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 })
+    writeFileSync(temp, JSON.stringify(store, null, 2) + "\n", { mode: 0o600, flag: "wx" })
+    renameSync(temp, path)
+  } catch {
+    try { unlinkSync(temp) } catch {}
+  }
+}
+
+export function needsAllowedRefresh(accountKey, options = {}) {
+  const entry = readAllowedStore(options)?.accounts?.[accountKey]
+  if (!entry || !Array.isArray(entry.ids) || !entry.ids.length) return true
+  return Date.now() - Date.parse(entry.fetchedAt || "") > ALLOWED_TTL_MS
+}
+
+export function saveAllowedModels(accountKey, ids, options = {}) {
+  const store = readAllowedStore(options) ?? { schema: 1, accounts: {} }
+  store.accounts[accountKey] = { fetchedAt: new Date().toISOString(), ids }
+  writeAllowedStore(options, store)
+}
+
+export function dropAllowedModel(accountKey, model, options = {}) {
+  const store = readAllowedStore(options)
+  const entry = store?.accounts?.[accountKey]
+  if (!entry || !Array.isArray(entry.ids) || !entry.ids.includes(model)) return
+  entry.ids = entry.ids.filter((id) => id !== model)
+  entry.fetchedAt = new Date().toISOString()
+  writeAllowedStore(options, store)
+}
+
+// Intersect the accounts we know (a model every configured account may call);
+// with no fresh account entry the catalog is left untouched.
+export function filterAllowedModels(models, options = {}) {
+  const entries = Object.values(readAllowedStore(options)?.accounts ?? {}).filter((e) =>
+    e && Array.isArray(e.ids) && e.ids.length && Date.now() - Date.parse(e.fetchedAt || "") <= ALLOWED_MAX_AGE_MS,
+  )
+  if (!entries.length) return models
+  const allowed = new Set(entries[0].ids)
+  for (const entry of entries.slice(1)) {
+    const other = new Set(entry.ids)
+    for (const id of [...allowed]) if (!other.has(id)) allowed.delete(id)
+  }
+  if (Array.isArray(models)) return models.filter((m) => allowed.has(m?.id) || allowed.has(m?.apiId))
+  const out = {}
+  for (const [key, value] of Object.entries(models)) {
+    if (allowed.has(key) || (value?.id && allowed.has(value.id))) out[key] = value
+  }
+  return out
+}

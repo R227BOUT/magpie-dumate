@@ -193,11 +193,11 @@ console.log("[C12] 重定向策略：不跟随但保留 3xx，坏凭据仍能判
 try {
   const src = readFileSync(new URL("./index.mjs", import.meta.url), "utf8")
   const manual = (src.match(/redirect:\s*"manual"/g) ?? []).length
-  if (manual !== 3) throw new Error(`应有 3 处 manual 重定向，实际 ${manual}`)
+  if (manual !== 4) throw new Error(`应有 4 处 manual 重定向，实际 ${manual}`)
   if (/redirect:\s*"error"/.test(src)) throw new Error("仍存在硬拒绝重定向（会把 401 降级成 502）")
   const checks = (src.match(/res\.status >= 300 && res\.status < 400/g) ?? []).length
-  if (checks !== 3) throw new Error(`3xx 判定应覆盖 console×2 + 聊天×1，实际 ${checks}`)
-  ok("3 处 manual + 3 处 3xx 判定，安全与错误语义兼顾")
+  if (checks !== 4) throw new Error(`3xx 判定应覆盖 console×2 + 聊天×1 + /models×1，实际 ${checks}`)
+  ok("4 处 manual + 4 处 3xx 判定，安全与错误语义兼顾")
 } catch (e) { fail("重定向策略", e) }
 
 rmSync(dir, { recursive: true, force: true })
