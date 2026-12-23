@@ -6,7 +6,21 @@ OpenCode & Magpie provider plugin for **Baidu DuMate（百度搭子，qianfan �
 `dumate/model-text`（智能路由）等模型，调用消耗 DuMate 积分。
 企业版（企业工作台账号）同样支持，见下文「企业版」。
 
-## 致谢：0.3.0 的问题发现与方案来源
+## 当前版本：0.6.0（2026-12-23）
+
+本次已把社区 **11 个 PR / 13 个 issue** 全部整合进 `main`，主要包括：
+
+- **企业版接入**（#20）：企业工作台 Cookie 登录、企业 token 端点隔离、`X-Dumate-Prd-Source: enterprise`；
+- **桌面请求头补齐**（#19）：解决 glm-54 / gpt-6-astra / minimax-m4 的 400 `required headers invalid`；
+- **模型权限过滤**（#24）：按账号 `/models` 清单过滤，403 `model_access_denied` 不再反复撞；
+- **签到版本门禁**（#21）：`dumate-version` + 动态跟随桌面端版本，修复 410105；
+- **合并社区修复**：macOS 登录路径、实时模型目录、别名去重、每日积分包 / 今日用量 / 最近到期、
+  预算钳制与模型路由、多账号顶号、设备头等；
+- **测试与结构**：测试统一收进 `tests/`，发布包只含 11 个运行时文件。
+
+完整条目（含 PR / issue 编号）见下方[变更记录](#变更记录)。
+
+## 致谢：跨平台支持（0.3.0）的问题发现与方案来源
 
 本插件 0.2.1 及更早版本有一个**只在非 Windows 上暴露**的缺陷，是公众号
 **「HelloRanceLee」（作者 RanceLee）** 在 2026-11-13 的文章
@@ -36,11 +50,11 @@ OpenCode & Magpie provider plugin for **Baidu DuMate（百度搭子，qianfan �
 
 ## 功能
 
-- **跨平台桌面登录识别**（0.3.0）：macOS `~/Library/Application Support/qianfan-desktop-app/`、
+- **跨平台桌面登录识别**（0.3.0 起）：macOS `~/Library/Application Support/qianfan-desktop-app/`、
   Windows `%APPDATA%\qianfan-desktop-app\`、Linux `$XDG_CONFIG_HOME/qianfan-desktop-app/`。
   `DUMATE_USER_DATA_DIR` 在任何平台都优先。0.2.1 只拼 `%APPDATA%`，在 Mac / Linux 上
   该变量为空、退化成相对路径，桌面登录态永远找不到——这正是上面致谢里报告的问题。
-- **真实模型清单**（0.3.0）：从**当前激活账号**的
+- **真实模型清单**（0.3.0 起）：从**当前激活账号**的
   `<数据目录>/qianfan_desk_xdg/<账号>/config/opencode/opencode.json` 读取
   `provider.QianfanPersonalQuota.models`，只导入 id / 名称 / 上下文与输出上限 / 输入模态，
   排除内部任务路由、mock、OCR、向量与重排入口；对重复 API id 去重。纯元数据快照独立保存在
@@ -295,7 +309,7 @@ node tests/run-tests.mjs --quick test-unit test-static   # 只跑指定离线套
    | `model-text` | 智能路由（桌面端同款默认，网关自动选择上游） |
    | `dm-auto-model/text.L0` | Auto L0 路由 |
 
-2. **真实清单**（0.3.0）：当前激活账号 `opencode.json` 里的对话入口，带真实
+2. **真实清单**（0.3.0 起）：当前激活账号 `opencode.json` 里的对话入口，带真实
    `limit.context` / `limit.output` 与输入模态。显示名可能只是别名（例如旧配置的
    `glm-5` 实际调用 `model-text`），插件会把真实 API id 标进名称。
 3. **用户在 magpie 里手动添加的模型与自定义设置**：优先级最高，导入不会覆盖。
