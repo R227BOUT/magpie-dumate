@@ -287,11 +287,27 @@ V4.1 的推理档位统一为 `none / low / high / max`，插件只对 `deepseek
 | `/api/dumate/app/token/get` | GET | Cookie → gateway token（约 14h 有效） |
 | `/api/dumate/points/quota_overview` | GET | 积分总览 |
 | `/api/dumate/points/loginBonusInfo` | GET | 签到状态 |
-| `/api/dumate/points/loginBonus` | POST | 领签到积分（需域名过滤 Cookie + csrftoken 头） |
+| `/api/dumate/points/loginBonus` | POST | 领签到积分（需域名过滤 Cookie + csrftoken 头 + `dumate-version` / `X-Dumate-Client-Type` 版本头） |
 | `/api/dumate/user/info` | GET | 账号信息（登录验证） |
 | `dumate-svc.baidu.com/gateway/apis/v1/chat/completions` | POST | 模型调用（消耗积分） |
 
 ## 变更记录
+
+### 0.3.1（2026-12-23 修复签到报「您当前版本无法参加此活动」）
+
+- 🔴 **上游新增客户端版本门禁**：DuMate 自 2026-12-21 客户端升级到 1.0.103 后，次日（12-22）
+  开始对每日签到活动校验客户端版本，低于门槛直接回 `code: 410105`「您当前版本无法参加此活动，
+  请更新成最新版本」。插件写死的 `DuMate/1.0.82` 身份随之失效。
+- 🔴 **真正的门禁字段是请求头 `dumate-version`，不是 User-Agent**：官方 `bceConsoleRequest`
+  会为每个请求统一注入 `dumate-version`（应用版本号）与 `X-Dumate-Client-Type: desktop`
+  （客户端 `app.asar` 模块 `30706` 实证）。只改 UA 实测仍 410105，补上这两个头后签到成功
+  （`code: 0, result: true`，账本 `hasIssued` 转 true、累计天数 +1）。
+- **版本号自动跟随桌面端，不再写死**：`readDesktopAppVersion()` 优先读
+  `userData/dumate-install.json` 的 `version`（安装器每次自更新重写），其次取 `app.json`
+  的 `fileAssociationSyncVersion` / `launchedVersions` 里的最高语义版本，最后兜底内置常量
+  `1.0.103`（同步刷新 UA 为 1.0.103 对应的 `Chrome/150.0.7871.114 Electron/43.1.1`）。
+  以后桌面端自升级，插件下次请求自动用新版本号。
+- 版本号升至 0.3.1。
 
 ### 0.3.0（2026-11-13 修复 macOS 登录识别 + 导入真实模型清单）
 

@@ -63,13 +63,16 @@ try {
   ok(`${sent.length} 条 Cookie 名单与客户端域名过滤语义完全一致`)
 } catch (e) { fail("Cookie 集合", e) }
 
-console.log("[H2] UA 与桌面客户端一致（防服务端 UA 指纹拦截）")
+console.log("[H2] UA 模拟桌面客户端且版本号动态跟随（不写死旧版本）")
 try {
-  const srcText = readFileSync(join(process.cwd(), "index.mjs"), "utf8")
-  const ua = srcText.match(/const UA =\s*\n?\s*"([^"]+)"/)?.[1] ?? ""
-  if (!ua.includes("DuMate/1.0.82")) throw new Error("UA 未模拟桌面客户端: " + ua)
-  if (!ua.includes("Electron/33")) throw new Error("UA 缺 Electron 标识")
-  ok(`UA=DuMate/1.0.82 + Electron/33.0.0（客户端同款）`)
+  const ua = _internal.currentUserAgent()
+  if (!/DuMate\/\d+\.\d+\.\d+/.test(ua)) throw new Error("UA 未带合法 DuMate 版本段: " + ua)
+  if (!ua.includes("Electron/")) throw new Error("UA 缺 Electron 标识")
+  if (!ua.includes("Chrome/")) throw new Error("UA 缺 Chrome 标识")
+  const ver = _internal.readDesktopAppVersion()
+  if (!/^\d+\.\d+\.\d+$/.test(ver)) throw new Error("桌面端版本号格式异常: " + ver)
+  if (!ua.includes(`DuMate/${ver}`)) throw new Error(`UA 版本 ${ua.match(/DuMate\/[0-9.]+/)?.[0]} 与桌面端版本 ${ver} 不一致`)
+  ok(`UA 含 DuMate/${ver} + Electron/Chrome（版本自动跟随桌面端）`)
 } catch (e) { fail("UA 指纹", e) }
 
 console.log("[H3] csrftoken 头来源正确（bce-user-info cookie 值）")
@@ -90,6 +93,20 @@ try {
   if (!/headers\.delete\("content-length"\)/.test(srcText)) throw new Error("未删 content-length")
   ok("网关头：Bearer + 头清理逻辑在位")
 } catch (e) { fail("网关头", e) }
+
+console.log("[H5] 版本门禁哨兵：consoleGet/consolePost 都发 dumate-version 且非硬编码")
+try {
+  const srcText = readFileSync(join(process.cwd(), "index.mjs"), "utf8")
+  const blocks = [...srcText.matchAll(/async function (consoleGet|consolePost)[\s\S]*?headers:\s*\{([\s\S]*?)\n\s*\},/g)]
+  if (blocks.length !== 2) throw new Error(`应匹配到 2 个 console 请求头块，实际 ${blocks.length}`)
+  for (const b of blocks) {
+    const fn = b[1], hs = b[2]
+    if (!hs.includes('"dumate-version"')) throw new Error(`${fn} 缺 dumate-version 头`)
+    if (!hs.includes('"X-Dumate-Client-Type"')) throw new Error(`${fn} 缺 X-Dumate-Client-Type 头`)
+    if (!/readDesktopAppVersion\(\)/.test(hs)) throw new Error(`${fn} 的 dumate-version 未取自动态函数（疑似硬编码）`)
+  }
+  ok("两个 console 请求均发送动态 dumate-version + X-Dumate-Client-Type")
+} catch (e) { fail("版本门禁哨兵", e) }
 
 server.close()
 console.log(process.exitCode ? "\n== 有失败项 ==" : "\n== 全部通过 ==")

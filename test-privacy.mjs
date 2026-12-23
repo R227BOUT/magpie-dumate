@@ -26,7 +26,9 @@ console.log("[P2] 头部外发清单：Cookie/UA/Referer/Authorization 之外无
 try {
   // 允许的头（X-Magpie-Sign-In 是 magpie 框架的响应头约定；错误响应头里的
   // "sign-in: expired" 是值不是头名，正则会误抓——用更精确的头名匹配）
-  const allowed = ["Cookie", "User-Agent", "Accept", "Referer", "Content-Type", "X-Requested-With", "Origin", "csrftoken", "Authorization", "X-Magpie-Sign-In"]
+  // dumate-version / X-Dumate-Client-Type：官方客户端统一注入的客户端版本与形态声明，
+  // 值只有版本号（如 1.0.103）和固定字符串 "desktop"，不含机器名/用户名/设备指纹。
+  const allowed = ["Cookie", "User-Agent", "Accept", "Referer", "Content-Type", "X-Requested-With", "Origin", "csrftoken", "Authorization", "X-Magpie-Sign-In", "dumate-version", "X-Dumate-Client-Type"]
   // 只抓真正传给 fetch 的 headers 块：New Headers(...) 或 fetch({...headers:{...}})
   // 排除 new Response({...headers:{...}})（那是响应头，X-Magpie-Sign-In 属于 magpie 协议）
   const requestHeaderBlocks = [...src.matchAll(/(?:await fetch\(|fetch\()[\s\S]{0,400}?headers:\s*\{([^}]+)\}/g)]

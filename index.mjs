@@ -36,8 +36,47 @@ const CONSOLE_BASE = "https://console.bce.baidu.com"
 const LOGIN_URL = "https://login.bce.baidu.com/?from=oa_dumate&redirect=https%3A%2F%2Fconsole.bce.baidu.com%2F"
 const GATEWAY_BASE = "https://dumate-svc.baidu.com/gateway/apis/v1"
 
-const UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) DuMate/1.0.82 Chrome/130.0.0.0 Electron/33.0.0 Safari/537.36"
+// DuMate 在 2026-12-22 起给签到活动加了客户端版本门禁：低于门槛时回 code 410105
+// 「您当前版本无法参加此活动」。实测门禁认的是请求头 dumate-version（官方客户端由
+// bceConsoleRequest 统一注入，见 app.asar 模块 30706），不是 User-Agent。两个都带上以
+// 防门禁再加严：版本号取本机桌面端自报的版本（userData/dumate-install.json，每次自更新
+// 都会重写），读不到退回内置常量，避免桌面端升级后插件掉队。
+const FALLBACK_APP_VERSION = "1.0.103"
+const UA_CHROME_VERSION = "150.0.7871.114"
+const UA_ELECTRON_VERSION = "43.1.1"
+
+function buildUserAgent(appVersion = FALLBACK_APP_VERSION) {
+  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) DuMate/${appVersion} Chrome/${UA_CHROME_VERSION} Electron/${UA_ELECTRON_VERSION} Safari/537.36`
+}
+
+function compareSemver(a, b) {
+  const pa = a.split(".").map(Number)
+  const pb = b.split(".").map(Number)
+  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i]
+  return 0
+}
+
+function readDesktopAppVersion() {
+  const dir = desktopUserDataDir()
+  try {
+    // 安装器写的版本记录，桌面端每次自更新都会重写（实测 12-21 升级为 1.0.103）。
+    const raw = JSON.parse(readFileSync(join(dir, "dumate-install.json"), "utf8"))
+    if (typeof raw?.version === "string" && /^\d+\.\d+\.\d+$/.test(raw.version)) return raw.version
+  } catch {}
+  try {
+    // 兜底：app.json 里 fileAssociationSyncVersion 与 launchedVersions 键中的最高版本。
+    const raw = JSON.parse(readFileSync(join(dir, "app.json"), "utf8"))
+    const candidates = [raw?.fileAssociationSyncVersion, ...Object.keys(raw?.launchedVersions ?? {})]
+      .filter((v) => typeof v === "string" && /^\d+\.\d+\.\d+$/.test(v))
+    candidates.sort(compareSemver)
+    if (candidates.length) return candidates[candidates.length - 1]
+  } catch {}
+  return FALLBACK_APP_VERSION
+}
+
+function currentUserAgent() {
+  return buildUserAgent(readDesktopAppVersion())
+}
 
 const TOKEN_TTL_MS = 60 * 60 * 1000 // refresh token hourly; server gives ~14h
 
@@ -252,7 +291,9 @@ async function consoleGet(path, cookieStr) {
   const res = await fetch(`${CONSOLE_BASE}${path}`, {
     headers: {
       Cookie: cookieStr,
-      "User-Agent": UA,
+      "User-Agent": currentUserAgent(),
+      "dumate-version": readDesktopAppVersion(),
+      "X-Dumate-Client-Type": "desktop",
       Accept: "application/json",
       Referer: `${CONSOLE_BASE}/`,
     },
@@ -290,7 +331,9 @@ async function consolePost(path, body, cookies) {
       Referer: `${CONSOLE_BASE}/`,
       Cookie: cookieStr,
       csrftoken,
-      "User-Agent": UA,
+      "User-Agent": currentUserAgent(),
+      "dumate-version": readDesktopAppVersion(),
+      "X-Dumate-Client-Type": "desktop",
       Accept: "application/json",
     },
     body: JSON.stringify(body ?? {}),
@@ -764,4 +807,6 @@ export const _internal = {
   iconFromPluginDir,
   iconFromDesktopApp,
   iconFromBundle,
+  currentUserAgent,
+  readDesktopAppVersion,
 }
