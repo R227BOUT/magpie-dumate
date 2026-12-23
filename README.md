@@ -324,11 +324,12 @@ magpie 宿主把你在界面里选的推理档位放在 `X-Magpie-Effort` 请求
 | `dm-auto-model/text.L0` | plain 58 / low 55 / high **47** | ❌ 高档反而更低 |
 | `kimi-k3` | 首测 low 140 / high 241；复测 low **461** / high 305 | ❌ 方向反转，是噪声不是档位 |
 | `deepseek-v4-pro` | 三次重复：low [117,83] / high [97,79] | ❌ 高档 ≤ 低档，无分级证据 |
-| `qwen4-max` | 连**不带任何额外参数**的请求都返回 400 `required headers invalid` | ❌ 上游有本插件不满足的必需头，与档位无关 |
+| `qwen4-max` | 连**不带任何额外参数**的请求都返回 400 `required headers invalid` | ❌ 当时上游有本插件未满足的必需头，与档位无关；0.6.0 已按 issue #19 补齐桌面请求头 |
 
-因此：`glm-53`、`model-text`、`dm-auto-model/text.L0`、`kimi-k3`、`qwen4-max`、
-`deepseek-v4-pro` 一律**不声明档位**，请求一个字节都不改写。它们的默认思考行为
-（glm-53 / model-text 等默认就在思考）不受影响——保持默认反而是最优。
+因此：`glm-53`、`kimi-k3`、`qwen4-max`、`deepseek-v4-pro` 一律**不声明档位**，带档位时
+请求一个字节都不改写。`model-text`、`dm-auto-model/text.L0` 同样不声明档位，但 **0.6.0 起
+作为自动路由默认关闭思考**（见 0.6.0 变更记录与 PR #22；显式 `thinking` / `enable_thinking`
+设置保留），不再属于「零改写」模型。
 
 后续要晋升某个模型，按同一方法补证据（同 prompt 各档位 ≥3 次重复、看
 reasoning_tokens 方向是否稳定），然后只改 `reasoning.mjs` 的 `REASONING` 表——

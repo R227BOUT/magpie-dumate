@@ -1,5 +1,10 @@
 # v0.5.0 live 验收记录（脱敏）
 
+> **历史存档（v0.5.0，2026-11-17/18）**：文中 `qwen4-max` 的 400 `required headers invalid`
+> 当时原因未知，后来按 issue #19 在 v0.6.0 补齐了桌面客户端整套请求头（`dumate-version`、
+> `X-Dumate-Client-Type: desktop`、`X-Requested-With`、`Origin` / `Referer`、`csrftoken`）。
+> 本文件保留当时的验收事实，不代表当前版本状态。
+
 执行时间：2026-11-17 深夜（本地时间）· 分支 `release/0.5.0` · 预授权范围：≤3 条极小请求
 脚本：`tools/verify-v050-live.mjs`（登录态发现走插件跨平台逻辑，未涉及 APPDATA）
 
