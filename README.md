@@ -20,40 +20,12 @@ OpenCode & Magpie provider plugin for **Baidu DuMate（百度搭子，qianfan �
 
 完整条目（含 PR / issue 编号）见下方[变更记录](#变更记录)。
 
-## 致谢：跨平台支持（0.3.0）的问题发现与方案来源
-
-本插件 0.2.1 及更早版本有一个**只在非 Windows 上暴露**的缺陷，是公众号
-**「HelloRanceLee」（作者 RanceLee）** 在 2026-11-13 的文章
-[《一分钱购百度搭子月卡，可以无限叠加！可用 DS V4.1F 等模型》](https://mp.weixin.qq.com/s?__biz=MzU2NzcwOTQyMQ==&mid=2247486099&idx=1&sn=94e83c5a14f73b6ec99cf1df29ffe188)
-中首先指出、并给出完整解决思路的：
-
-> 「不过这个插件有点问题，就是它只默认搜索 Windows 电脑的状态，我 Mac 桌面版的有问题」
-
-他不只是报了现象。原文附的排查提示词把修复边界写得清清楚楚：确认真实安装位置与登录数据
-（不能只按默认路径猜）、补齐当前操作系统的正确路径并保留自定义路径优先级、按**当前激活账号**
-定位 `opencode.json`、只导入模型元数据并**独立持久化**（卸载 DuMate 后不能把模型清空）、
-区分显示名与真实 API id、不把 `127.0.0.1` 本地代理当成云端 API、卸载独立性必须用
-**新进程重新取 token** 来验证……他还开源了自己的实现
-[RanceLee233/dumate-rance](https://github.com/RanceLee233/dumate-rance)。
-
-本仓库 0.3.0 的跨平台路径识别、真实模型清单导入、快照回退、上下文与推理档位、
-请求地址约束，都是按他发现的问题和提出的方案落地的。
-**感谢 RanceLee 的实测定位、完整思路与公开分享**——尤其是「没测到不许写成通过」
-那几条约束，直接决定了这次修复的验证方式。
-
-| 项目 | 内容 |
-|---|---|
-| 问题发现者 | RanceLee（公众号 HelloRanceLee） |
-| 原文 | [微信公众号 · 2026-11-13](https://mp.weixin.qq.com/s?__biz=MzU2NzcwOTQyMQ==&mid=2247486099&idx=1&sn=94e83c5a14f73b6ec99cf1df29ffe188) |
-| 参考实现 | [RanceLee233/dumate-rance](https://github.com/RanceLee233/dumate-rance)（MIT，派生自本仓库 0.2.1） |
-| 许可证 | 本仓库 MIT，原始版权声明保留在 `LICENSE` |
-
 ## 功能
 
 - **跨平台桌面登录识别**（0.3.0 起）：macOS `~/Library/Application Support/qianfan-desktop-app/`、
   Windows `%APPDATA%\qianfan-desktop-app\`、Linux `$XDG_CONFIG_HOME/qianfan-desktop-app/`。
   `DUMATE_USER_DATA_DIR` 在任何平台都优先。0.2.1 只拼 `%APPDATA%`，在 Mac / Linux 上
-  该变量为空、退化成相对路径，桌面登录态永远找不到——这正是上面致谢里报告的问题。
+  该变量为空、退化成相对路径，桌面登录态永远找不到——这正是 0.3.0 修复的跨平台问题。
 - **真实模型清单**（0.3.0 起）：从**当前激活账号**的
   `<数据目录>/qianfan_desk_xdg/<账号>/config/opencode/opencode.json` 读取
   `provider.QianfanPersonalQuota.models`，只导入 id / 名称 / 上下文与输出上限 / 输入模态，
@@ -560,9 +532,10 @@ TTL 7 天，损坏自愈，分析窗有界 8KB）。只学习不重试：本版�
 
 ### 0.3.0（2026-11-13 修复 macOS 登录识别 + 导入真实模型清单）
 
-本轮问题由公众号「HelloRanceLee」作者 **RanceLee** 在当天的文章中发现并提出完整解决方案，
-参考实现见 [RanceLee233/dumate-rance](https://github.com/RanceLee233/dumate-rance)。
-详见开头「致谢」。逐条落地：
+本轮问题由公众号「HelloRanceLee」作者 **RanceLee** 在 2026-11-13 的
+[文章](https://mp.weixin.qq.com/s?__biz=MzU2NzcwOTQyMQ==&mid=2247486099&idx=1&sn=94e83c5a14f73b6ec99cf1df29ffe188)
+中发现并提出完整解决方案，参考实现见
+[RanceLee233/dumate-rance](https://github.com/RanceLee233/dumate-rance)。逐条落地：
 
 - 🔴 **只在 Windows 找登录态**：`desktopUserDataDir()` 原来只拼 `%APPDATA%`，macOS / Linux 上
   该变量为空 → 相对路径 → `auth.json` 永远读不到。改为 `paths.mjs` 按系统分流：
