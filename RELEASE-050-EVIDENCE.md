@@ -13,7 +13,7 @@
 | `origin/main` | `1d950b324b971fa162183d8114ce38a9ea411559`（未变化） ✓ |
 | 可合并性 | main → 51f3c13 线性直系，fast-forward 可行 |
 
-## 2. `node run-tests.mjs --quick`（离线回归）
+## 2. `node tests/run-tests.mjs --quick`（离线回归）
 
 ```
 ✓ test-unit                     8 pass 0 fail
@@ -50,7 +50,7 @@
   —— 两套件需本机真实 DuMate 登录态做对账/指纹比对，本环境检测不到所需数据目录，
   套件自身打印 SKIP 并以 0 退出（行为与 0.4.0 基线一致，非本次引入）
 
-## 4. `node tools/check-secrets.mjs --all`
+## 4. `node tests/tools/check-secrets.mjs --all`
 
 通过（脱敏闸门以本机真实昵称/accountId/cookie 扫描全部受控文件，零命中）。
 

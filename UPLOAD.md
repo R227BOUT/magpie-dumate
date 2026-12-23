@@ -240,7 +240,7 @@ git grep -nE "[A-Za-z]:[\\\\/]{1,2}(Users|ProgramData|Documents)" -- .
 
 ## 当前状态
 
-- 版本 `0.6.0`，27 个离线套件 / 39 个套件（`node run-tests.mjs --quick` 全绿）
+- 版本 `0.6.0`，27 个离线套件 / 39 个套件（`node tests/run-tests.mjs --quick` 全绿）
 - 已按官方插件规范对齐（详见 README 变更记录，当前 0.6.0）
 - 已发布：<https://github.com/R227BOUT/magpie-dumate>，`magpie-plugin` topic 已生效
 - 已脱敏：无硬编码本机路径、无真实余额数字、`.gitignore` 就位

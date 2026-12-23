@@ -9,7 +9,7 @@
 
 - 基线：`R227BOUT/magpie-dumate@1d950b3`（0.3.0）
 - 版本：0.5.1
-- 离线回归：`node run-tests.mjs --quick` → 25 套件 176 pass / 0 fail
+- 离线回归：`node tests/run-tests.mjs --quick` → 25 套件 176 pass / 0 fail
 
 ## 合并的 PR
 

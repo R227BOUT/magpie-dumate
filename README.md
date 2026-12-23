@@ -219,15 +219,17 @@ magpie plugin options magpie-dumate '{"enterpriseBase":"https://<slug>.dumate.cn
 
 ## 测试
 
+测试全部在 `tests/` 目录（`tests/run-tests.mjs` 是统一入口，`tests/tools/` 放脱敏与验收工具；根目录只放运行时文件）。
+
 ```bash
-node run-tests.mjs --quick   # 27 个离线套件，不联网不耗积分（约 2 分钟）
-node run-tests.mjs           # 全部 39 套件（真实调用网关，消耗少量积分）
-node run-tests.mjs test-smoke test-stress   # 只跑指定套件
-node run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（秒级）
+node tests/run-tests.mjs --quick   # 27 个离线套件，不联网不耗积分（约 2 分钟）
+node tests/run-tests.mjs           # 全部 39 套件（真实调用网关，消耗少量积分）
+node tests/run-tests.mjs test-smoke test-stress   # 只跑指定套件
+node tests/run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（秒级）
 ```
 
 > 只改文档/单模块时用最后一行挑套件跑，能秒级得到反馈。
-> 套件数量以 `run-tests.mjs` 的 `OFFLINE`/`ONLINE` 名单为准，本节数字由 `test-docs-audit` 断言把守；
+> 套件数量以 `tests/run-tests.mjs` 的 `OFFLINE`/`ONLINE` 名单为准，本节数字由 `test-docs-audit` 断言把守；
 > 用例数随迭代变化，不写进文档，以 runner 合计行为准。
 
 **换台机器能跑吗？** 离线套件在**任何机器**上都能跑：其中三个（`test-points-audit`、
@@ -522,7 +524,7 @@ TTL 7 天，损坏自愈，分析窗有界 8KB）。只学习不重试：本版�
   （K8/K9）；全部不联网不耗积分。C13/C17 是白名单漂移的双向哨兵。
 - **收尾（代码审查 CR-001/CR-002）**：白名单改为单一事实源——`reasoning.mjs` 导出
   `REASONING` 表，`models.mjs` 导入使用，C19 结构性哨兵禁止再定义第二份副本
-  （原先两处各写一份，加模型时漏改一边会静默失效）；`tools/check-secrets.mjs`
+  （原先两处各写一份，加模型时漏改一边会静默失效）；`tests/tools/check-secrets.mjs`
   的自指豁免改为匹配实际存在的路径标签（原比较的标签从未被任何模式产出，是死守卫）。
 
 ### 0.3.1（2026-12-23 修复签到报「您当前版本无法参加此活动」）
