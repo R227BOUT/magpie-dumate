@@ -51,15 +51,29 @@ function captureUpstream() {
 }
 const restore = () => { globalThis.fetch = realFetch }
 
-console.log("[T1] 身份头：出站带 X-Dumate-Client-Type:web 与 X-Dumate-Account-Id（真实 accountId）")
+console.log("[T1] 身份头：出站带桌面全套请求头（Client-Type:desktop / Account-Id / 版本 / XHR / Origin / csrftoken）")
 try {
   const st = captureUpstream()
-  const loader = await hooks.auth.loader(async () => seat)
+  const csrfSeat = {
+    ...seat,
+    cookies: [...cookies, { name: "bce-user-info", value: "csrf-50", domain: ".baidu.com" }],
+  }
+  const loader = await hooks.auth.loader(async () => csrfSeat)
   const r = await loader.fetch(GW, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: "model-text", messages: [] }) })
   if (r.status !== 200) throw new Error("HTTP " + r.status)
-  if (st.captured.headers.get("x-dumate-client-type") !== "web") throw new Error("缺 X-Dumate-Client-Type: web")
+  if (st.captured.headers.get("x-dumate-client-type") !== "desktop") throw new Error("缺 X-Dumate-Client-Type: desktop")
   if (st.captured.headers.get("x-dumate-account-id") !== "acc-50") throw new Error(`accountId 应取自当前 auth，得到 ${st.captured.headers.get("x-dumate-account-id")}`)
-  ok("web + 真实 accountId 两个身份头已补")
+  const ver = st.captured.headers.get("dumate-version")
+  if (!/^\d+\.\d+\.\d+$/.test(ver ?? "")) throw new Error("缺 dumate-version 版本头: " + ver)
+  if (st.captured.headers.get("x-requested-with") !== "XMLHttpRequest") throw new Error("缺 X-Requested-With")
+  if (st.captured.headers.get("origin") !== "https://console.bce.baidu.com") throw new Error("缺 Origin")
+  if (st.captured.headers.get("referer") !== "https://console.bce.baidu.com/") throw new Error("缺 Referer")
+  if (st.captured.headers.get("csrftoken") !== "csrf-50") throw new Error("csrftoken 未从 bce-user-info 提取")
+  // 没有 bce-user-info 的 seat 不编造 csrftoken。
+  const loader2 = await hooks.auth.loader(async () => seat)
+  await loader2.fetch(GW, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: "model-text", messages: [] }) })
+  if (st.captured.headers.get("csrftoken") !== null) throw new Error("无 bce-user-info 时不应发送 csrftoken")
+  ok("desktop 全请求头 + 真实 accountId，csrftoken 缺失时不伪造")
 } catch (e) { fail("身份头注入", e) } finally { restore() }
 
 console.log("[T2] 身份头防伪造：调用方带入的同名头被插件覆盖")
@@ -71,7 +85,7 @@ try {
     headers: { "Content-Type": "application/json", "X-Dumate-Client-Type": "evil", "X-Dumate-Account-Id": "someone-else" },
     body: JSON.stringify({ model: "model-text", messages: [] }),
   })
-  if (st.captured.headers.get("x-dumate-client-type") !== "web") throw new Error("伪造 client-type 未被覆盖")
+  if (st.captured.headers.get("x-dumate-client-type") !== "desktop") throw new Error("伪造 client-type 未被覆盖")
   if (st.captured.headers.get("x-dumate-account-id") !== "acc-50") throw new Error("伪造 accountId 未被覆盖")
   ok("插件按当前登录态覆盖入站伪造身份头")
 } catch (e) { fail("身份头防伪造", e) } finally { restore() }

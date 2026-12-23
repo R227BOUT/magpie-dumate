@@ -4,6 +4,7 @@ OpenCode & Magpie provider plugin for **Baidu DuMate（百度搭子，qianfan �
 
 把 DuMate 账号的个人模型积分额度接入 Magpie：登录后即可在任意 agent 里使用
 `dumate/model-text`（智能路由）等模型，调用消耗 DuMate 积分。
+企业版（企业工作台账号）同样支持，见下文「企业版」。
 
 ## 致谢：0.3.0 的问题发现与方案来源
 
@@ -48,18 +49,20 @@ OpenCode & Magpie provider plugin for **Baidu DuMate（百度搭子，qianfan �
 - **模型调用**：`https://dumate-svc.baidu.com/gateway/apis/v1/chat/completions`（OpenAI 兼容），
   凭据链路 = Cookie → `/api/dumate/app/token/get` 换 gateway token → `Authorization: Bearer`。
   token 自动缓存与续期（服务端有效期约 14 小时，插件每小时主动刷新）。
-- **请求变换（0.5.0）**：补云端网关要求的身份头（`X-Dumate-Client-Type: web` +
-  `X-Dumate-Account-Id`，取自当前登录态，缺失回落 `global`）；模型名路由
+- **请求变换（0.5.0 / 0.6.0）**：补云端网关要求的整套桌面请求头（`X-Dumate-Client-Type: desktop`、
+  `dumate-version`、`X-Requested-With`、`Origin` / `Referer`、`X-Dumate-Prd-Source`、
+  `X-Dumate-Account-Id` 与 `csrftoken`，均取自当前登录态/本机客户端，缺失不编造）；模型名路由
   （`[1M]` 后缀剥离、`glm-5→glm-53` 版本替代带诊断头、未知模型显式拒绝）；
   `max_tokens` 预算钳制与 400 上限自学习（见「预算钳制与模型路由」）。
 - **每日签到**：magpie `checkin` hook，自动领取每日登录积分（数额以接口差额实时计算，Settings → Usage → Plugins 开关）。
 - **余额展示**：magpie `usage` hook，在 Usage 页显示剩余/总积分、最近到期积分包；
   额度窗口按 Magpie 的 credits 形状上报，Usage 卡片还会显示「每天用掉的积分」。
-- **三种登录方式**：
+- **四种登录方式**：
   1. 桌面端登录态复用（读取本机 `qianfan-desktop-app/auth.json` + `.cookie-key`，**只读**）
   2. 浏览器登录（无需安装 DuMate：打开 login.bce.baidu.com 登录后，从 DevTools → Network
      复制请求头的 `Cookie` 整行——关键 Cookie 是 httpOnly，`document.cookie` 拿不到）
   3. 手动粘贴 Cookie 字符串
+  4. 企业版（企业工作台 Cookie，需先在插件选项配置 `enterpriseBase`，见下文「企业版」）
 - **图标**：magpie 有**两条互不相通的取图路径**，两处都要给，少一处就有地方是空框：
 
   | 显示位置 | 取图来源 | 本插件的声明处 |
@@ -173,14 +176,52 @@ nothing is installed"），所以以后改 `index.mjs` 只要重载就生效，�
 2. **浏览器登录**（免装 DuMate）：打开登录链接 → 登录跳转到 console.bce.baidu.com 后，F12 → Network 面板 → 任一请求的 Request Headers 里复制 **Cookie 整行值** 粘贴。
    注意：关键登录 Cookie（BDUSS/STOKEN/bce-sessionid）是 httpOnly，`document.cookie` 拿不到，必须用 Network 面板的请求头。
 3. **手动粘贴 Cookie 串**：同上来源，需包含 `bce-sessionid`。
+4. **企业版登录**：见下一节「企业版」，需要先配置企业工作台域名。
 
 登录后 Cookie 过期时（约几周）：方式 1 重新执行 `magpie plugin login dumate` 即可（若 DuMate 客户端重新登录过，插件 refresh 会自动跟随新 Cookie）；方式 2/3 需重新复制粘贴。
+
+## 企业版
+
+企业版走的是企业工作台（`https://<slug>.dumate.cn` 这类租户域名），Cookie 与个人版
+（console.bce.baidu.com）完全不同，凭据链路是：
+
+```
+工作台 Cookie → GET {企业域名}/user_token（约 14 小时有效）
+              → 同一个网关 https://dumate-svc.baidu.com/gateway/apis/v1/chat/completions
+                并带 X-Dumate-Prd-Source: enterprise
+```
+
+网关是同一个，但**企业版令牌与个人令牌互不通用**：企业 seat 必须带
+`X-Dumate-Prd-Source: enterprise`，带 `personal` 会被网关 401；反之个人 seat 也只认 `personal`。
+插件按 seat 里的 `enterprise` 字段区分两条链路（token 缓存也按端点隔离，不会串）。
+
+### 配置
+
+先给插件设置企业工作台域名（协议必须是 `https`，必须是 `dumate.cn` 裸主机名，末尾斜杠会被忽略）：
+
+```bash
+magpie plugin options dumate '{"enterpriseBase":"https://<slug>.dumate.cn"}'
+```
+
+然后在 `magpie plugin login dumate` 里选「百度搭子企业版（企业工作台 Cookie）」：
+打开 `{enterpriseBase}/ent-app` 登录后，从 DevTools → Network 复制任一请求的
+**Cookie 整行值** 粘贴（企业 Cookie 名与个人版不同，且关键项是 httpOnly，
+`document.cookie` 拿不到）。插件会用 `{enterpriseBase}/user` 探测一次，成功才收下。
+
+### 与个人版的差异
+
+- **没有个人签到**：`checkin` 对企业 seat 直接返回 `inactive`（企业版没有个人签到），不发起任何请求。
+- **余额**：企业资源点在企业管理后台，插件侧拿不到数字；Usage 页只显示
+  `资源点见企业管理后台`，以及当前登录的企业名/显示名。
+- **登录态校验**：`{enterpriseBase}/user` 返回 401 或 302 到百度登录页即视为失效，提示重新登录。
+- **账号键**：同一人可同时持有个人 seat 与企业 seat（两个积分池），企业 seat 的 accountId 带
+  `ent:` 前缀，避免顶掉个人登录。
 
 ## 测试
 
 ```bash
-node run-tests.mjs --quick   # 26 个离线套件，不联网不耗积分（约 2 分钟）
-node run-tests.mjs           # 全部 38 套件（真实调用网关，消耗少量积分）
+node run-tests.mjs --quick   # 27 个离线套件，不联网不耗积分（约 2 分钟）
+node run-tests.mjs           # 全部 39 套件（真实调用网关，消耗少量积分）
 node run-tests.mjs test-smoke test-stress   # 只跑指定套件
 node run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（秒级）
 ```
@@ -205,6 +246,7 @@ node run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（
 | test-macos-paths | 三平台路径 / 覆盖优先级 / 激活账号定位 / 目录注入防护 |
 | test-model-catalog | 模型元数据隔离 / 别名去重 / 快照回退 / 推理白名单与档位矩阵（含头部档位） |
 | test-model-permissions | 网关模型权限：/models 缓存 / 合并后过滤 / 403 剔除 |
+| test-enterprise | 企业版：工作台域名校验 / 企业 token 端点隔离 / 企业标记 / usage / checkin / 个人对照 |
 | test-token-lifecycle | token 单飞 / 刷新边界 / 异常形态 |
 | test-delivery-review | 交付链审查（指引/文档/报错/路径） |
 | test-edge-cases | 401 自愈 / windows 计算 / null 字段 / X-Magpie-Effort 头消费 |
@@ -296,11 +338,12 @@ reasoning_tokens 方向是否稳定），然后只改 `reasoning.mjs` 的 `REASO
 
 三项能力移植自 dumate2api（wearetheone777/dumate2api）的实测结论，按本插件的定位裁剪：
 
-**身份头**：云端网关要求 `X-Dumate-Client-Type: web` 与 `X-Dumate-Account-Id` 两个身份头
-（dumate2api 的网页凭证链路只发这三个身份字段）。插件按当前登录态注入，调用方伪造的同名头
+**身份头**：云端网关按桌面客户端校验整套请求头（issue #19：glm-54 / gpt-6-astra /
+minimax-m4 缺头时返回 400 `required headers invalid`）。插件按当前登录态注入
+`X-Dumate-Client-Type: desktop`、`dumate-version`（动态读桌面端版本）、
+`X-Requested-With`、`Origin` / `Referer`、`X-Dumate-Prd-Source`、`X-Dumate-Account-Id`
+与 `csrftoken`（从 `bce-user-info` Cookie 提取，取不到就不发，绝不编造）。调用方伪造的同名头
 一律被覆盖；accountId 缺失或形态非法时回落 `global`，绝不跨账号复用。
-0.4.0 验收中 `qwen4-max` 的 400 `required headers invalid` 是「缺头」假设——0.5.0 补头后
-以 live 验收结果为准，不预设必然修复。
 
 **模型名路由**（同一请求只解析/序列化一次 JSON）：
 
@@ -344,7 +387,7 @@ TTL 7 天，损坏自愈，分析窗有界 8KB）。只学习不重试：本版�
   （模型输出上限缓存，0600，目录 0700）。两者都只有元数据——不含 Cookie、token、
   apiKey、prompt 或任何 endpoint；`index.mjs` 依然零写文件调用，全部写盘收敛在
   `budget.mjs`/`models.mjs`，「插件只读 DuMate 登录态」的承诺不变。
-- 三个出站请求（token/积分 ×2 + 聊天）都用 `redirect: "manual"`：绝不带 Cookie / gateway token
+- 五个出站请求（token/积分/企业 token ×3 + 聊天 + `/models`）都用 `redirect: "manual"`：绝不带 Cookie / gateway token
   跟随重定向，同时保留 3xx 响应并判为登录失效。直接用 `redirect: "error"` 会让坏凭据
   退化成普通 502、丢掉 `signIn=expired`——这个回归是本次全量测试抓到后修掉的。
   聊天请求还校验目标必须是官方 chat 端点，其他地址返回 400。
@@ -366,7 +409,30 @@ TTL 7 天，损坏自愈，分析窗有界 8KB）。只学习不重试：本版�
 
 ### 0.6.0（2026-12-23 整合社区全部 PR 与 issue 修复）
 
-待填写。
+以社区集成分支 `WhiCCX0/magpie-dumate@integration/all-prs`（0.5.2）为底，并入全部未合并 PR
+与 issue 修复：
+
+- **合并社区集成分支**：PR #2 / #4（macOS 路径 + `/models` 实时目录）、#7（别名去重）、
+  #8 / #10 / #16（每日积分包 / 今日用量 / 最近到期）、#12（请求变换三件套：身份头 /
+  预算钳制 / 模型路由与上限学习）；issues #1 / #3 / #6 / #9 / #11 / #13 / #14 / #15。
+- **#24 模型权限过滤**（PR #26）：`config()` 先合并目录（含实时 `/models`）再按账号权限过滤；
+  网关 403 `model_access_denied` 的模型立即从缓存剔除，不再持续撞 403 触发账号退避；
+  用户自加模型（目录外 key）保留。
+- **#19 桌面请求头**：聊天网关请求补齐 `X-Dumate-Client-Type: desktop`、`dumate-version`、
+  `X-Requested-With`、`Origin` / `Referer`、`csrftoken`（从 `bce-user-info` 提取，取不到不发），
+  与 `X-Dumate-Prd-Source` / `X-Dumate-Device-Id` 一起解决 glm-54 等模型 400
+  `required headers invalid`。
+- **#21 签到版本门禁**：0.3.1 已修（与 PR #23 等价，且版本号动态跟随桌面端，不再写死）。
+- **#20 企业版接入**：新增 `enterpriseBase` 选项与第四种登录方式（企业工作台 Cookie）；
+  企业令牌走 `{enterpriseBase}/api/dumate-enterprise/app/v1/user_token` 且 token 缓存按端点隔离；
+  loader 发 `X-Dumate-Prd-Source: enterprise`；企业 seat 不参与个人签到，Usage 只显示企业名与提示。
+  新增离线套件 `test-enterprise`。
+- **#22 旧 ernie 模型名兼容**（PR #22 语义移植到新架构）：`ernie-4.5-turbo-vl-32k` 路由到
+  `model-text`；自动路由（`model-text` / `dm-auto-model/text.L0`）默认关闭思考，显式思考设置保留。
+- **测试**：27 个离线套件 192 项全过。为 `test-edge-cases` / `test-request-transform` /
+  `test-budget-clamp` / `test-model-permissions` 增加环境隔离与自带模型快照，避免结果随本机账号
+  目录漂移；修复合并后残留的 3 处 `UA` 常量引用；更新 C12（5 处 manual 重定向）与 T1 身份头断言。
+- 版本号升至 0.6.0。
 
 ### 0.5.2（2026-12-03 实时目录里的模型不再被自家信任清单拒掉）
 
