@@ -179,8 +179,8 @@ nothing is installed"），所以以后改 `index.mjs` 只要重载就生效，�
 ## 测试
 
 ```bash
-node run-tests.mjs --quick   # 25 个离线套件，不联网不耗积分（约 2 分钟）
-node run-tests.mjs           # 全部 37 套件（真实调用网关，消耗少量积分）
+node run-tests.mjs --quick   # 26 个离线套件，不联网不耗积分（约 2 分钟）
+node run-tests.mjs           # 全部 38 套件（真实调用网关，消耗少量积分）
 node run-tests.mjs test-smoke test-stress   # 只跑指定套件
 node run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（秒级）
 ```
@@ -204,6 +204,7 @@ node run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（
 | test-desktop-paths | 桌面登录路径矩阵 + auth.json 容错 |
 | test-macos-paths | 三平台路径 / 覆盖优先级 / 激活账号定位 / 目录注入防护 |
 | test-model-catalog | 模型元数据隔离 / 别名去重 / 快照回退 / 推理白名单与档位矩阵（含头部档位） |
+| test-model-permissions | 网关模型权限：/models 缓存 / 合并后过滤 / 403 剔除 |
 | test-token-lifecycle | token 单飞 / 刷新边界 / 异常形态 |
 | test-delivery-review | 交付链审查（指引/文档/报错/路径） |
 | test-edge-cases | 401 自愈 / windows 计算 / null 字段 / X-Magpie-Effort 头消费 |

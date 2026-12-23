@@ -31,7 +31,7 @@ import { createDecipheriv, createHash } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { desktopUserDataDir, readDeviceId } from "./paths.mjs"
-import { loadModels } from "./models.mjs"
+import { loadModels, filterAllowedModels, needsAllowedRefresh, saveAllowedModels, dropAllowedModel } from "./models.mjs"
 import { applyReasoning, pickEffort } from "./reasoning.mjs"
 import { routeModel, applyBudget, loadCaps, saveCap, capsPath, tapLearningStream, LEARN_READ_CAP } from "./budget.mjs"
 
@@ -595,6 +595,40 @@ async function fetchGatewayToken(cookieHeader) {
   return next
 }
 
+// ---- Gateway model permissions ---------------------------------------------
+// GET /gateway/apis/v1/models lists only the models this account may call.
+// DuMate's opencode.json catalog is the app's full display list: entries the
+// account has no permission for answer 403 model_access_denied, so routing to
+// them only burns an attempt and puts the account in backoff. The gateway list
+// is cached per account (models.mjs) and refreshed by usage() at most every 6
+// hours — no network at config time.
+
+async function refreshAllowedModels(cookies, accountKey, stateDir) {
+  const header = cookies.map((c) => `${c.name}=${c.value}`).join("; ")
+  const cred = await fetchGatewayToken(header)
+  const res = await fetch(`${GATEWAY_BASE}/models`, {
+    headers: { Authorization: `Bearer ${cred.token}`, Accept: "application/json", "User-Agent": currentUserAgent() },
+    redirect: "manual",
+    signal: AbortSignal.timeout(15_000),
+  })
+  if (res.status === 401 || (res.status >= 300 && res.status < 400)) {
+    tokenCache.delete(header)
+    throw new Error(`DuMate gateway models HTTP ${res.status}`)
+  }
+  if (!res.ok) throw new Error(`DuMate gateway models HTTP ${res.status}`)
+  const json = await res.json()
+  const ids = [...new Set((Array.isArray(json?.data) ? json.data : []).map((m) => String(m?.id ?? "")).filter(Boolean))]
+  if (!ids.length) throw new Error("DuMate gateway models 返回为空")
+  saveAllowedModels(accountKey, ids, { stateDir })
+  return ids
+}
+
+// A stable per-account key for the permission cache. The host does not always
+// hand getAuth() an accountId/name, so fall back to a hash of the cookie header
+// (same account, same cookies → same key) instead of a shared "default".
+const allowedAccountKey = (auth, header) =>
+  auth?.accountId || auth?.name || createHash("sha256").update(String(header || "")).digest("hex").slice(0, 16)
+
 // ---- Plugin ----------------------------------------------------------------
 
 export const DuMatePlugin = async (input = {}) => {
@@ -607,6 +641,8 @@ export const DuMatePlugin = async (input = {}) => {
   // routing view rebuilds lazily against it (a model deleted from the config
   // stops being trusted on the next request, not on the next sign-in).
   let customVersion = 0
+  // Capture before `fetch(input, init)` shadows `input` inside the loader.
+  const stateDir = input.directory
   const consoleCookies = async (auth) => {
     if (auth?.type !== "oauth" || !Array.isArray(auth.cookies) || !auth.cookies.length) throw signInError(auth)
     return auth.cookies
@@ -627,31 +663,38 @@ export const DuMatePlugin = async (input = {}) => {
     config: async (config) => {
       config.provider ??= {}
       const was = config.provider[PROVIDER_ID] ?? {}
+      const wasModels = was.models ?? {}
+      // Base catalog: fallbacks + desktop/snapshot catalog + live gateway
+      // catalog (issue #14: live last wins), collapsed so one upstream model
+      // cannot occupy two picker rows (issue #6).
+      const catalog = collapseAliases(
+        withLiveCatalog(
+          {
+            ...Object.fromEntries(FALLBACK_MODELS.map((m) => [m.id, defFromFallback(m)])),
+            // Real catalog from the active DuMate account (metadata only).
+            // Falls back to the last snapshot / shipped reference when the
+            // desktop config is gone. User-added models stay last and win.
+            ...loadModels({ stateDir }),
+          },
+          // Live gateway catalog, last: it is the one source that cannot go
+          // stale (issue #14). Null when signed out or offline.
+          await discoverModels().catch(() => null),
+        ),
+      )
+      // Hide catalog models this account has no gateway permission for (they
+      // would answer 403 model_access_denied, issue #24). A previous config
+      // may still carry the full catalog, so filter the merged table, then
+      // keep entries the user added themselves (keys outside the catalog).
+      const models = filterAllowedModels({ ...catalog, ...wasModels }, { stateDir })
+      for (const [key, value] of Object.entries(wasModels)) {
+        if (!(key in catalog) && !(key in models)) models[key] = value
+      }
       config.provider[PROVIDER_ID] = {
         name: PROVIDER_NAME,
         npm: "@ai-sdk/openai-compatible",
         api: GATEWAY_BASE,
         ...was,
-        models: {
-          // Collapsed so one upstream model cannot occupy two picker rows; see
-          // collapseAliases(). User-added models are applied afterwards and are
-          // never dropped — an explicit choice in the profile wins untouched.
-          ...collapseAliases(
-            withLiveCatalog(
-              {
-                ...Object.fromEntries(FALLBACK_MODELS.map((m) => [m.id, defFromFallback(m)])),
-                // Real catalog from the active DuMate account (metadata only).
-                // Falls back to the last snapshot / shipped reference when the
-                // desktop config is gone.
-                ...loadModels({ stateDir: input.directory }),
-              },
-              // Live gateway catalog, last: it is the one source that cannot go
-              // stale (issue #14). Null when signed out or offline.
-              await discoverModels().catch(() => null),
-            ),
-          ),
-          ...(was.models ?? {}),
-        },
+        models,
       }
       // Sync the loader's trust with the *current* effective config: keys
       // recorded here are rebuilt from scratch on every call, so a model the
@@ -661,7 +704,6 @@ export const DuMatePlugin = async (input = {}) => {
       for (const key of Object.keys(was.models ?? {})) customModelKeys.add(String(key))
       customVersion++
     },
-
     provider: {
       id: PROVIDER_ID,
       // Live catalog when the gateway answers; the auto-routing aliases in
@@ -870,6 +912,24 @@ export const DuMatePlugin = async (input = {}) => {
                 { status: 401, headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "expired" } },
               )
             }
+            if (res.status === 403) {
+              // model_access_denied: the account is fine, this model is not in
+              // its gateway list. Drop it from the cached list so the next
+              // sync stops offering it.
+              try {
+                const peek = await res.clone().text()
+                if (/model_access_denied/i.test(peek)) {
+                  let requested = ""
+                  try {
+                    const text = typeof bodyText === "string" ? bodyText : new TextDecoder().decode(bodyText)
+                    requested = String(JSON.parse(text)?.model ?? "")
+                  } catch {}
+                  if (requested) dropAllowedModel(allowedAccountKey(auth, cookieHeaderOf(cookies)), requested, { stateDir })
+                }
+              } catch {
+                // reading the error body is best-effort only
+              }
+            }
             // 400 with a max_tokens range error → learn the cap for the
             // outbound model via a streaming side-channel (GPT-REVIEW-V050-R3):
             // the body's original bytes pass through a TransformStream untouched
@@ -923,6 +983,12 @@ export const DuMatePlugin = async (input = {}) => {
         try {
           const cookies = await consoleCookies(auth)
           const header = cookieHeaderOf(cookies)
+          const accountKey = allowedAccountKey(auth, header)
+          if (needsAllowedRefresh(accountKey, { stateDir })) {
+            // Refresh the account's real model permissions (GET /models) in the
+            // background; the next sync/load hides models that answer 403.
+            void refreshAllowedModels(cookies, accountKey, stateDir).catch(() => {})
+          }
           let overviewError = null
           const [overview, info] = await Promise.all([
             consoleGet(
@@ -1222,4 +1288,7 @@ export const _internal = {
   currentUserAgent,
   readDesktopAppVersion,
   beijingDayTurn,
+  filterAllowedModels,
+  needsAllowedRefresh,
+  refreshAllowedModels,
 }
