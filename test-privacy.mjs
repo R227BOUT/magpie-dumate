@@ -28,7 +28,7 @@ try {
   // "sign-in: expired" 是值不是头名，正则会误抓——用更精确的头名匹配）
   // dumate-version / X-Dumate-Client-Type：官方客户端统一注入的客户端版本与形态声明，
   // 值只有版本号（如 1.0.103）和固定字符串 "desktop"，不含机器名/用户名/设备指纹。
-  const allowed = ["Cookie", "User-Agent", "Accept", "Referer", "Content-Type", "X-Requested-With", "Origin", "csrftoken", "Authorization", "X-Magpie-Sign-In", "dumate-version", "X-Dumate-Client-Type"]
+  const allowed = ["Cookie", "User-Agent", "Accept", "Referer", "Content-Type", "X-Requested-With", "Origin", "csrftoken", "Authorization", "X-Magpie-Sign-In", "dumate-version", "X-Dumate-Client-Type", "X-Dumate-Account-Id", "X-Dumate-Prd-Source", "X-Dumate-Device-Id"]
   // 只抓真正传给 fetch 的 headers 块：New Headers(...) 或 fetch({...headers:{...}})
   // 排除 new Response({...headers:{...}})（那是响应头，X-Magpie-Sign-In 属于 magpie 协议）
   const requestHeaderBlocks = [...src.matchAll(/(?:await fetch\(|fetch\()[\s\S]{0,400}?headers:\s*\{([^}]+)\}/g)]
@@ -40,7 +40,16 @@ try {
       if (!allowed.includes(k)) throw new Error("意外请求头: " + k)
     }
   }
-  ok(`请求头白名单内（${requestHeaderBlocks.length} 个请求块，无遥测/机器指纹头）`)
+  // loader 在 fetch 之前用 headers.set(...) 动态注入身份头（Client-Type /
+  // Account-Id / Prd-Source / Device-Id / dumate-version / Origin / Referer /
+  // csrftoken 等）——上面的字面量扫描覆盖不到，这里一并纳入白名单并做匹配数
+  // 下限保护，避免正则失配时静默通过。
+  const setNames = [...src.matchAll(/headers\.set\(\s*["']([A-Za-z][A-Za-z0-9-]*)["']/g)].map((m) => m[1])
+  if (setNames.length < 10) throw new Error(`未抓到 loader headers.set 头名（仅 ${setNames.length} 个）`)
+  for (const k of setNames) {
+    if (!allowed.includes(k)) throw new Error("意外请求头(headers.set): " + k)
+  }
+  ok(`请求头白名单内（${requestHeaderBlocks.length} 个请求块 + ${setNames.length} 个 headers.set，无遥测/机器指纹头）`)
 } catch (e) { fail("头清单", e) }
 
 console.log("[P3] 无遥测/统计端点")

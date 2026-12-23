@@ -186,7 +186,7 @@ nothing is installed"），所以以后改 `index.mjs` 只要重载就生效，�
 （console.bce.baidu.com）完全不同，凭据链路是：
 
 ```
-工作台 Cookie → GET {企业域名}/user_token（约 14 小时有效）
+工作台 Cookie → GET {企业域名}/api/dumate-enterprise/app/v1/user_token（约 14 小时有效）
               → 同一个网关 https://dumate-svc.baidu.com/gateway/apis/v1/chat/completions
                 并带 X-Dumate-Prd-Source: enterprise
 ```
@@ -200,20 +200,20 @@ nothing is installed"），所以以后改 `index.mjs` 只要重载就生效，�
 先给插件设置企业工作台域名（协议必须是 `https`，必须是 `dumate.cn` 裸主机名，末尾斜杠会被忽略）：
 
 ```bash
-magpie plugin options dumate '{"enterpriseBase":"https://<slug>.dumate.cn"}'
+magpie plugin options magpie-dumate '{"enterpriseBase":"https://<slug>.dumate.cn"}'
 ```
 
 然后在 `magpie plugin login dumate` 里选「百度搭子企业版（企业工作台 Cookie）」：
 打开 `{enterpriseBase}/ent-app` 登录后，从 DevTools → Network 复制任一请求的
 **Cookie 整行值** 粘贴（企业 Cookie 名与个人版不同，且关键项是 httpOnly，
-`document.cookie` 拿不到）。插件会用 `{enterpriseBase}/user` 探测一次，成功才收下。
+`document.cookie` 拿不到）。插件会用 `{enterpriseBase}/api/dumate-enterprise/app/v1/user` 探测一次，成功才收下。
 
 ### 与个人版的差异
 
 - **没有个人签到**：`checkin` 对企业 seat 直接返回 `inactive`（企业版没有个人签到），不发起任何请求。
 - **余额**：企业资源点在企业管理后台，插件侧拿不到数字；Usage 页只显示
   `资源点见企业管理后台`，以及当前登录的企业名/显示名。
-- **登录态校验**：`{enterpriseBase}/user` 返回 401 或 302 到百度登录页即视为失效，提示重新登录。
+- **登录态校验**：`{enterpriseBase}/api/dumate-enterprise/app/v1/user` 返回 401 或 302 到百度登录页即视为失效，提示重新登录。
 - **账号键**：同一人可同时持有个人 seat 与企业 seat（两个积分池），企业 seat 的 accountId 带
   `ent:` 前缀，避免顶掉个人登录。
 

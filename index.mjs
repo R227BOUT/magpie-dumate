@@ -1428,7 +1428,7 @@ export const DuMatePlugin = async (input = {}, options = {}) => {
                 url: "",
                 instructions:
                   "企业版需要先配置企业工作台地址：在插件选项里设置 {\"enterpriseBase\":\"<你的工作台域名>\"}" +
-                  "（协议必须是 https，例如 magpie plugin options dumate '{\"enterpriseBase\":\"...\"}'），再来登录。",
+                  "（协议必须是 https，例如 magpie plugin options magpie-dumate '{\"enterpriseBase\":\"...\"}'），再来登录。",
                 method: "code",
                 async callback() {
                   return { type: "failed", error: "尚未配置企业工作台域名（插件选项 enterpriseBase），请先设置后再登录" }
