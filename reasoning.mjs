@@ -32,6 +32,13 @@ export const REASONING = {
   [DEEPSEEK]: { none: {}, low: {}, high: {}, max: {} },
 }
 
+// PR #22: the legacy catalog name ernie-4.5-turbo-vl-32k is an alias of the
+// auto route, and the auto routes should answer with plain text unless the
+// caller explicitly enables thinking (otherwise message.content is empty and
+// the answer only appears in reasoning fields).
+export const AUTO_MODELS = new Set(["model-text", "dm-auto-model/text.L0"])
+export const MODEL_ALIASES = new Map([["ernie-4.5-turbo-vl-32k", "model-text"]])
+
 const EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"])
 
 const clean = (v) => (typeof v === "string" ? v.trim().toLowerCase() : "")
@@ -50,7 +57,22 @@ export function pickEffort(request, headerEffort) {
 // same upstream strength (live: both think, none really turns it off). Every
 // non-none level folds to "high"; max is passed through as itself.
 export function applyReasoning(request, effort) {
-  if (!request || typeof request !== "object" || !effort) return request
+  if (!request || typeof request !== "object") return request
+  // PR #22: auto-route models default to thinking off for ordinary chat text;
+  // explicit thinking controls and reasoning_effort === "none" are preserved.
+  if (AUTO_MODELS.has(request.model)) {
+    const hasExplicitThinking = request.thinking !== undefined || request.enable_thinking !== undefined
+    if (!hasExplicitThinking && request.reasoning_effort === undefined) {
+      request.thinking = { type: "disabled" }
+      request.enable_thinking = false
+    } else if (request.reasoning_effort === "none") {
+      delete request.reasoning_effort
+      request.thinking = { ...request.thinking, type: "disabled" }
+      request.enable_thinking = false
+    }
+    return request
+  }
+  if (!effort) return request
   if (!Object.hasOwn(REASONING, request.model)) return request
   const enabled = effort !== "none"
   if (!enabled) delete request.reasoning_effort
@@ -68,10 +90,25 @@ export function normalizeReasoningBody(body, headerEffort) {
   else return body
   let request
   try { request = JSON.parse(text) } catch { return body }
-  if (!request || typeof request !== "object" || !Object.hasOwn(REASONING, request.model)) return body
+  if (!request || typeof request !== "object") return body
 
+  const snapshot = JSON.stringify(request)
+  let changed = false
+  const alias = MODEL_ALIASES.get(request.model)
+  if (alias) {
+    request.model = alias
+    changed = true
+  }
+
+  if (AUTO_MODELS.has(request.model)) {
+    applyReasoning(request, pickEffort(request, headerEffort))
+    if (changed || JSON.stringify(request) !== snapshot) return JSON.stringify(request)
+    return body
+  }
+
+  if (!Object.hasOwn(REASONING, request.model)) return changed ? JSON.stringify(request) : body
   const effort = pickEffort(request, headerEffort)
-  if (!effort) return body
+  if (!effort) return changed ? JSON.stringify(request) : body
 
   return JSON.stringify(applyReasoning(request, effort))
 }

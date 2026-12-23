@@ -24,6 +24,7 @@ import { join, dirname } from "node:path"
 import { homedir } from "node:os"
 import { randomUUID } from "node:crypto"
 import { SNAPSHOT_DIR_NAME } from "./models.mjs"
+import { MODEL_ALIASES } from "./reasoning.mjs"
 
 // dumate2api 实测：通道全局可接受的上限缺省（超过会被上游拒绝）。
 export const DEFAULT_CAP = 131072
@@ -119,6 +120,9 @@ export function routeModel(name, trusted) {
   const stripped = raw.replace(/\[1M\]$/i, "").trim()
   if (!validName(stripped)) return null
   const key = stripped.toLowerCase()
+  // PR #22: legacy catalog name → DuMate's supported auto route.
+  const alias = MODEL_ALIASES.get(key)
+  if (alias) return { outbound: alias, note: "replacement" }
   const replacement = MODEL_REPLACEMENTS[key]
   if (replacement) return { outbound: replacement, note: "replacement" }
   const canonical = trusted instanceof Map ? trusted.get(key) : null

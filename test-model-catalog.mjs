@@ -255,7 +255,9 @@ try {
 //   qwen4-max：纯请求即 400（上游缺必需头），与本插件无关
 console.log("[C14] 白名单外模型带头部档位时请求一个字节都不改写")
 try {
-  for (const model of ["glm-53", "model-text", "dm-auto-model/text.L0", "kimi-k3"]) {
+  // PR #22：auto 路由（model-text / dm-auto-model/text.L0）默认关闭思考属于
+  // 有意的请求变换，不再列为「零改动」；此处只对真正不支持分级的模型断言不变。
+  for (const model of ["glm-53", "kimi-k3"]) {
     const body = JSON.stringify({ model, messages: [] })
     for (const lv of ["none", "low", "medium", "high", "xhigh"]) {
       if (normalizeReasoningBody(body, lv) !== body) {
@@ -263,7 +265,7 @@ try {
       }
     }
   }
-  ok("glm-53/model-text/text.L0/kimi-k3 全部原样通过")
+  ok("glm-53/kimi-k3 全部原样通过")
 } catch (e) { fail("白名单外零改动", e) }
 
 console.log("[C15] 正文档位归一并优先于头部档位")
@@ -353,5 +355,31 @@ try {
   }
   ok("models.mjs 只消费 reasoning.mjs 的 REASONING 表，无第二份定义")
 } catch (e) { fail("白名单单一事实源", e) }
+console.log("[C21] PR #22 旧 ernie 别名与 auto 路由默认关思考")
+try {
+  const alias = JSON.parse(normalizeReasoningBody(JSON.stringify({ model: "ernie-4.5-turbo-vl-32k", messages: [] })))
+  if (alias.model !== "model-text" || alias.thinking?.type !== "disabled" || alias.enable_thinking !== false) {
+    throw new Error("旧模型别名未映射到可用自动路由")
+  }
+  for (const modelId of ["model-text", "dm-auto-model/text.L0"]) {
+    const normalized = JSON.parse(normalizeReasoningBody(JSON.stringify({ model: modelId, messages: [] })))
+    if (normalized.thinking?.type !== "disabled" || normalized.enable_thinking !== false) {
+      throw new Error(modelId + " 默认思考未关闭")
+    }
+  }
+  const explicit = JSON.stringify({ model: "model-text", thinking: { type: "enabled" }, messages: [] })
+  if (normalizeReasoningBody(explicit) !== explicit) throw new Error("显式思考设置被覆盖")
+  const none = JSON.parse(normalizeReasoningBody(JSON.stringify({ model: "model-text", reasoning_effort: "none", messages: [] })))
+  if (none.reasoning_effort !== undefined || none.thinking?.type !== "disabled" || none.enable_thinking !== false) {
+    throw new Error("none 未转换为显式关闭思考")
+  }
+  // routeModel（loader 实际路径）：别名在信任清单之前生效，并带 replacement 诊断。
+  const { routeModel } = await import("./budget.mjs")
+  const routed = routeModel("ernie-4.5-turbo-vl-32k", new Map())
+  if (!routed || routed.outbound !== "model-text" || routed.note !== "replacement") {
+    throw new Error("routeModel 未把旧 ernie 名映射到 model-text: " + JSON.stringify(routed))
+  }
+  ok("旧模型名映射、自动路由正文、显式思考设置、routeModel 别名均正确")
+} catch (e) { fail("自动路由兼容", e) }
 rmSync(dir, { recursive: true, force: true })
 console.log(process.exitCode ? "\n== 有失败项 ==" : "\n== 全部通过 ==")
