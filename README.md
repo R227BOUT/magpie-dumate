@@ -382,11 +382,14 @@ TTL 7 天，损坏自愈，分析窗有界 8KB）。只学习不重试：本版�
 - Cookie 明文包含 BDUSS/STOKEN 等百度账号凭据，等同意志级凭据：插件只在内存中使用，
   持久化由 magpie `plugin-auth.json` 统一管理（与所有官方插件一致）。
 - 桌面端登录态为**只读复用**，绝不写 DuMate 数据目录任何文件。
-- 0.3.0 起插件写**两个**文件，都在 magpie 自己配置目录的 `magpie-dumate/` 下：
-  `models.snapshot.json`（模型元数据快照，0600）与 0.5.0 新增的 `caps.json`
-  （模型输出上限缓存，0600，目录 0700）。两者都只有元数据——不含 Cookie、token、
-  apiKey、prompt 或任何 endpoint；`index.mjs` 依然零写文件调用，全部写盘收敛在
-  `budget.mjs`/`models.mjs`，「插件只读 DuMate 登录态」的承诺不变。
+- 插件写**三个**文件，都在 magpie 自己配置目录的 `magpie-dumate/` 下：
+  `models.snapshot.json`（模型元数据快照，0600）、0.5.0 新增的 `caps.json`
+  （模型输出上限缓存，0600）与 0.6.0 新增的 `models.allowed.json`
+  （按账号缓存网关 `/models` 权限清单：账号键、可调用模型 ID、抓取时间，0600），目录 0700。
+  三者都只有元数据与账号键——不含 Cookie 明文、token、apiKey、prompt 或任何 endpoint
+  （账号键优先取 accountId/name，缺失时用 Cookie 头的 SHA-256 前 16 位，不可逆）；
+  `index.mjs` 依然零写文件调用，全部写盘收敛在 `budget.mjs`/`models.mjs`，
+  「插件只读 DuMate 登录态」的承诺不变。
 - 五处出站请求（`consoleGet` / `consolePost`（token、积分、签到）、企业端点 `/user_token`、聊天、`/models`）都用 `redirect: "manual"`：绝不带 Cookie / gateway token
   跟随重定向，同时保留 3xx 响应并判为登录失效。直接用 `redirect: "error"` 会让坏凭据
   退化成普通 502、丢掉 `signIn=expired`——这个回归是本次全量测试抓到后修掉的。
