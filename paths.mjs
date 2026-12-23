@@ -62,3 +62,24 @@ export function discoverConfig({ userDataDir = desktopUserDataDir(), env = proce
   }
   return undefined
 }
+
+// Issue #13: the cloud gateway verifies X-Dumate-Device-Id against its own
+// records (a fabricated value is rejected exactly like a missing header), so
+// the plugin can only send the desktop app's real one. Shared by every account
+// on the machine, so it lives under qianfan_desk_xdg/data, not under an account.
+// DUMATE_DEVICE_ID is the escape hatch for a machine without the app.
+export const DEVICE_ID_FILE = join("qianfan_desk_xdg", "data", "sts", "device_id.json")
+const DEVICE_ID_RE = /^\d+\|[A-Za-z0-9._-]+$/
+
+export function readDeviceId({ userDataDir = desktopUserDataDir(), env = process.env } = {}) {
+  const override = String(env.DUMATE_DEVICE_ID ?? "").trim()
+  if (override) return DEVICE_ID_RE.test(override) ? override : ""
+  try {
+    const json = JSON.parse(readFileSync(join(userDataDir, DEVICE_ID_FILE), "utf8"))
+    // Observed shape (app 1.0.93): {"device_id":"1|windows.<64 hex>"}
+    const value = String(json?.device_id ?? json?.deviceId ?? json?.id ?? "").trim()
+    return DEVICE_ID_RE.test(value) ? value : ""
+  } catch {
+    return ""
+  }
+}

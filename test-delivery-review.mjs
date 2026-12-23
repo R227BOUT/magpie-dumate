@@ -11,7 +11,9 @@ const fail = (n, e) => { console.error(`  FAIL ${n}:`, e?.message ?? e); process
 console.log("[U1] 三种登录方式的 instructions 可操作性与一致性")
 try {
   const src = readFileSync(join(here, "index.mjs"), "utf8")
-  const instructions = [...src.matchAll(/instructions:\s*\n?\s*([\s\S]*?)(?=,\n\s*method)/g)].map((m) => m[1])
+  // \r?\n：Windows 上 core.autocrlf=true 会把工作区换成 CRLF，只写 \n 的断言在那
+  // 台机器上恒失败（与代码无关的环境假失败，issue #13 作者也报过同一现象）。
+  const instructions = [...src.matchAll(/instructions:\s*\r?\n?\s*([\s\S]*?)(?=,\r?\n\s*method)/g)].map((m) => m[1])
   if (instructions.length < 2) throw new Error("只找到 " + instructions.length + " 组 instructions")
   const joined = instructions.join("\n")
   // 桌面端方式不该有"复制 Cookie"指引

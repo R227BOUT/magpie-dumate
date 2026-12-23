@@ -1,0 +1,7 @@
+# Repo files are authored with LF. Without this, a Windows checkout with
+# core.autocrlf=true hands every file CRLF and any test that matches ",\n"
+# fails for reasons that have nothing to do with the code.
+* text=auto eol=lf
+*.png binary
+*.tgz binary
+*.zip binary

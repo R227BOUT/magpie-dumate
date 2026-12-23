@@ -21,16 +21,48 @@
 // V4.1 reasoning controls were fixed after RanceLee (公众号 HelloRanceLee)
 // reported the macOS sign-in failure and proposed the solution on 2026-11-13.
 // See README.md -> 致谢.
+// 0.4.0: magpie hands the picked reasoning level to the plugin as the
+// X-Magpie-Effort header; the loader now consumes it into the request body
+// (magpie never rewrites the body), which fixes deepseek-v41-flash's levels
+// never reaching DuMate. Live probes the same day showed no other model honours
+// graded effort, so only that one model advertises levels. See README -> 推理档位.
 
-import { createDecipheriv } from "node:crypto"
+import { createDecipheriv, createHash } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
-import { desktopUserDataDir } from "./paths.mjs"
+import { desktopUserDataDir, readDeviceId } from "./paths.mjs"
 import { loadModels } from "./models.mjs"
-import { normalizeReasoningBody } from "./reasoning.mjs"
+import { applyReasoning, pickEffort } from "./reasoning.mjs"
+import { routeModel, applyBudget, loadCaps, saveCap, capsPath, tapLearningStream, LEARN_READ_CAP } from "./budget.mjs"
 
 const PROVIDER_ID = "dumate"
 const PROVIDER_NAME = "百度搭子 DuMate"
+
+// Issue #3: seats are told apart by accountId, so a fallback shared by every
+// login (the provider's display name) silently replaces the previous account.
+// A real id comes from /api/dumate/user/info or the desktop profile; when
+// neither has one, derive a stable per-login id and mark it so it can never be
+// sent to the gateway as X-Dumate-Account-Id.
+const SEAT_FALLBACK_PREFIX = "acct-"
+const looksLikeBceAccount = (v) => /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(String(v ?? "").trim())
+
+function seatAccountId({ bceAccountId, name, cookies } = {}) {
+  const real = String(bceAccountId ?? "").trim()
+  if (looksLikeBceAccount(real)) return real
+  const material =
+    (Array.isArray(cookies) ? cookies : []).map((c) => `${c?.name ?? ""}=${c?.value ?? ""}`).join("; ") ||
+    String(name ?? "").trim()
+  // Nothing distinguishes this login: leave it empty instead of inventing one
+  // id that every account would share.
+  if (!material) return ""
+  return SEAT_FALLBACK_PREFIX + createHash("sha256").update(material).digest("hex").slice(0, 16)
+}
+
+// Issue #13: the gateway verifies X-Dumate-Device-Id against its own records —
+// a fabricated value is rejected exactly like a missing header, so a missing
+// file simply means "send no device header". Read once per process.
+let deviceIdCache
+const gatewayDeviceId = () => (deviceIdCache ??= readDeviceId())
 
 const CONSOLE_BASE = "https://console.bce.baidu.com"
 const LOGIN_URL = "https://login.bce.baidu.com/?from=oa_dumate&redirect=https%3A%2F%2Fconsole.bce.baidu.com%2F"
@@ -84,10 +116,176 @@ const TOKEN_TTL_MS = 60 * 60 * 1000 // refresh token hourly; server gives ~14h
 // auto-routing alias the desktop app itself uses; the gateway resolves it to
 // live upstreams (observed 2026-10-26: responses always echo "model-text" —
 // the router hides upstream identity; id prefix is "gd-").
+// No reasoning levels here: 2026-11-17 live probes showed both router entries
+// fluctuate inside generation noise when given reasoning_effort, so offering
+// levels would be theatre. deepseek-v41-flash (the verified one) comes from
+// models.mjs / models.default.json.
 const FALLBACK_MODELS = [
   { id: "model-text", name: "DuMate Auto (智能路由)", context: 192_000, output: 128_000, reasoning: true },
   { id: "dm-auto-model/text.L0", name: "DuMate Auto L0", context: 192_000, output: 128_000, reasoning: true },
 ]
+
+// ---- Live model catalog -----------------------------------------------------
+// The gateway does expose /models (the comment above FALLBACK_MODELS predates
+// it): a signed-in call lists ~40 ids — vendor models (deepseek-v4-pro, glm-5,
+// kimi-k3, qwen3.8-max, doubao-seed-2-0-pro, …) plus the routing aliases the
+// desktop app itself uses (model-text, dm-auto-model/text.L0/L1/L2, mm.*).
+// Discover them once an hour from the signed-in desktop session and fall back
+// to the two aliases above when anything fails. Non-chat entries — routers,
+// per-feature helpers, embedding and reranker models — are filtered out.
+const CATALOG_TTL_MS = 60 * 60 * 1000
+let catalogCache = { at: 0, models: null }
+
+// The ids the gateway's /models listed most recently. The request path's trust
+// list has to follow the catalog magpie actually shows: models that exist only
+// upstream (the gpt-* relay entries DuMate lists for its own clients) would
+// otherwise be rejected by our own "unknown model" guard — a 400 the user sees
+// as "this model does not work".
+const liveModelIds = new Set()
+export function noteLiveCatalog(models) {
+  liveModelIds.clear()
+  for (const m of Array.isArray(models) ? models : []) {
+    const id = typeof m === "string" ? m : m?.id
+    if (id) liveModelIds.add(String(id))
+  }
+  return liveModelIds
+}
+
+const INTERNAL_MODEL_RE =
+  /^(model-(routing|routing2|followup|ppt-validate|artifact-validate|meeting-notes|reason-summary|wiki|gui-use|aiassist|coding-routing|mm|mm-fallback|tm-.+)|qianfan-ocr|llm-mock|qwen2\.5-vl|qwen3-embedding|qwen3-reranker|dumate-image.*)/i
+
+function isChatModel(id) {
+  return !!id && !INTERNAL_MODEL_RE.test(String(id))
+}
+
+function modelDefFromGateway(m) {
+  const input = Array.isArray(m?.modalities?.input) && m.modalities.input.length ? m.modalities.input : ["text"]
+  return {
+    name: m?.name || m?.id,
+    limit: { context: m?.limit?.input ?? 200_000, output: m?.limit?.output ?? 32_000 },
+    tool_call: true,
+    reasoning: true,
+    attachment: input.includes("image"),
+    modalities: { input, output: ["text"] },
+  }
+}
+
+// [id, def] pairs for every chat model the gateway advertises. Throws when the
+// gateway does not answer, so the caller can fall back to FALLBACK_MODELS.
+async function listGatewayModels(token) {
+  const res = await fetch(`${GATEWAY_BASE}/models`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "User-Agent": currentUserAgent() },
+    signal: AbortSignal.timeout(15_000),
+  })
+  if (!res.ok) throw new Error(`gateway /models HTTP ${res.status}`)
+  const json = await res.json()
+  const rows = Array.isArray(json?.data) ? json.data : []
+  const pairs = rows.filter((m) => isChatModel(m?.id)).map((m) => [m.id, modelDefFromGateway(m)])
+  noteLiveCatalog(pairs.map(([id]) => id))
+  return pairs
+}
+
+
+function defFromFallback(m) {
+  return {
+    name: m.name,
+    limit: { context: m.context, output: m.output },
+    tool_call: true,
+    reasoning: !!m.reasoning,
+    ...(m.variants ? { variants: m.variants } : {}),
+    attachment: false,
+    modalities: { input: ["text"], output: ["text"] },
+  }
+}
+
+// Issue #14: a desktop config left behind by an uninstalled app used to pin the
+// picker to its handful of stale ids. The gateway's own /models list is the
+// authority, so live entries land last — while keeping the metadata the local
+// catalog already derived (reasoning variants, per-model limits).
+function withLiveCatalog(catalog, live) {
+  if (!Array.isArray(live) || !live.length) return catalog
+  const merged = { ...catalog }
+  for (const m of live) {
+    if (!m?.id) continue
+    const known = merged[m.id]
+    const fresh = defFromFallback(m)
+    merged[m.id] = known
+      ? { ...known, ...fresh, reasoning: known.reasoning || fresh.reasoning, ...(known.variants ? { variants: known.variants } : {}) }
+      : fresh
+  }
+  return merged
+}
+
+async function discoverModels() {
+  if (catalogCache.models && Date.now() - catalogCache.at < CATALOG_TTL_MS) return catalogCache.models
+  try {
+    const d = readDesktopLogin()
+    if (!d) return null
+    const header = d.cookies.map((c) => `${c.name}=${c.value}`).join("; ")
+    const cred = await fetchGatewayToken(header)
+    const res = await fetch(`${GATEWAY_BASE}/models`, {
+      headers: { Authorization: `Bearer ${cred.token}`, "User-Agent": currentUserAgent() },
+      signal: AbortSignal.timeout(8000),
+    })
+    if (!res.ok) return null
+    const body = await res.json()
+    const list = Array.isArray(body?.data) ? body.data : []
+    const models = []
+    for (const m of list) {
+      const id = String(m?.id ?? "")
+      if (!id || INTERNAL_MODEL_RE.test(id)) continue
+      const ctx = Number(m?.limit?.input ?? 0) || 192_000
+      const out = Number(m?.limit?.output ?? 0) || 32_000
+      models.push({
+        id,
+        name: id,
+        context: Math.min(ctx, 1_000_000),
+        output: Math.min(out, 384_000),
+        reasoning: m?.thinking !== false,
+      })
+    }
+    // Keep the two aliases the desktop app itself uses even if the gateway
+    // stops listing them.
+    for (const m of FALLBACK_MODELS) if (!models.some((x) => x.id === m.id)) models.unshift(m)
+    if (!models.length) return null
+    catalogCache = { at: Date.now(), models }
+    noteLiveCatalog(models)
+    return models
+  } catch {
+    return null
+  }
+}
+
+// The id actually sent upstream for a catalog entry. Imported entries carry an
+// explicit `id` (DuMate's own config may name one model twice: key "glm-5" with
+// `id: "model-text"`); fallback and user entries are keyed by that id already.
+function upstreamIdOf(key, def) {
+  const id = def?.id
+  return typeof id === "string" && id ? id : key
+}
+
+// Drop entries that cannot change what reaches the gateway.
+//
+// importModels() already skips an alias when its target is present in the same
+// source config, but the catalog magpie lists is assembled from TWO sources:
+// FALLBACK_MODELS plus the imported/snapshot entries. An account whose
+// opencode.json only defines the alias ("glm-5" -> id "model-text") therefore
+// ends up exposing "model-text" (from the fallback) AND "glm-5" (from the
+// account), both sending "model-text" — two picker rows that are one request.
+// Collapse them after the merge, keeping the entry whose key is the upstream id
+// so the surviving row is named after what is actually called.
+function collapseAliases(models) {
+  const canonical = new Set()
+  for (const [key, def] of Object.entries(models)) {
+    if (upstreamIdOf(key, def) === key) canonical.add(key)
+  }
+  const collapsed = {}
+  for (const [key, def] of Object.entries(models)) {
+    if (upstreamIdOf(key, def) !== key && canonical.has(upstreamIdOf(key, def))) continue
+    collapsed[key] = def
+  }
+  return collapsed
+}
 
 // ---- DuMate desktop login files (read-only) --------------------------------
 // desktopUserDataDir() now lives in ./paths.mjs: macOS uses ~/Library/Application
@@ -178,13 +376,19 @@ function readDesktopLogin() {
     const plain = Buffer.concat([decipher.update(buf.subarray(28)), decipher.final()]).toString("utf8")
     const arr = JSON.parse(plain)
     if (!Array.isArray(arr) || !arr.length) return null
-    const profile = Array.isArray(auth.accountProfiles) && auth.activeProfileId
-      ? auth.accountProfiles.find((p) => p?.profileId === auth.activeProfileId)
-      : null
+    // Only the *active* profile describes this login. Falling back to the first
+    // profile hands account B the id of account A (issue #3); a single-profile
+    // install is the only case where the sole entry is unambiguous.
+    const profiles = Array.isArray(auth.accountProfiles)
+      ? auth.accountProfiles.filter((p) => p && typeof p === "object")
+      : []
+    const profile = auth.activeProfileId
+      ? profiles.find((p) => p?.profileId === auth.activeProfileId) ?? null
+      : profiles.length === 1 ? profiles[0] : null
     return {
       cookies: arr,
-      accountId: String(profile?.bceAccountId ?? auth?.accountProfiles?.[0]?.bceAccountId ?? ""),
-      name: String(profile?.displayName ?? auth?.accountProfiles?.[0]?.displayName ?? ""),
+      accountId: String(profile?.bceAccountId ?? ""),
+      name: String(profile?.displayName ?? ""),
       source: "desktop",
     }
   } catch {
@@ -264,10 +468,25 @@ const cardText = (value, max = 200) => {
   return points.length > max ? points.slice(0, max).join("") : cleaned
 }
 
+const formatBeijingDateTime = (ms) => {
+  const d = new Date(ms + 8 * 3600_000)
+  const pad = (n) => String(n).padStart(2, "0")
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
+}
+
 // checkin runs under a shared 2-minute budget across every provider's accounts,
 // asked one account at a time; a slow account must not eat the others' share.
 // A hook cut short answers failed, which the host retries in half an hour.
 const CHECKIN_BUDGET_MS = 25 * 1000
+
+// The next 00:00 Asia/Shanghai as RFC 3339 UTC — when the vendor's check-in
+// day flips. China has no DST, so a fixed +08:00 offset is exact. Returned as
+// `until` so the host schedules its next ask instead of polling.
+function beijingDayTurn(now = new Date()) {
+  const shifted = new Date(now.getTime() + 8 * 60 * 60 * 1000)
+  const nextZero = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate() + 1)
+  return new Date(nextZero - 8 * 60 * 60 * 1000).toISOString()
+}
 
 // ---- Console API (GET works with plain cookie header) ----------------------
 
@@ -379,6 +598,15 @@ async function fetchGatewayToken(cookieHeader) {
 // ---- Plugin ----------------------------------------------------------------
 
 export const DuMatePlugin = async (input = {}) => {
+  // Model keys registered through the config hook beyond the plugin's own
+  // catalog layers (magpie merges user-added models last and wins). The loader
+  // routes against a trusted set; without these, a model that worked in 0.4.0
+  // would suddenly be rejected with 400 — a compatibility regression.
+  const customModelKeys = new Set()
+  // Bumped by config() whenever the effective model set changes; the loader's
+  // routing view rebuilds lazily against it (a model deleted from the config
+  // stops being trusted on the next request, not on the next sign-in).
+  let customVersion = 0
   const consoleCookies = async (auth) => {
     if (auth?.type !== "oauth" || !Array.isArray(auth.cookies) || !auth.cookies.length) throw signInError(auth)
     return auth.cookies
@@ -405,31 +633,49 @@ export const DuMatePlugin = async (input = {}) => {
         api: GATEWAY_BASE,
         ...was,
         models: {
-          ...Object.fromEntries(
-            FALLBACK_MODELS.map((m) => [
-              m.id,
+          // Collapsed so one upstream model cannot occupy two picker rows; see
+          // collapseAliases(). User-added models are applied afterwards and are
+          // never dropped — an explicit choice in the profile wins untouched.
+          ...collapseAliases(
+            withLiveCatalog(
               {
-                name: m.name,
-                limit: { context: m.context, output: m.output },
-                tool_call: true,
-                reasoning: !!m.reasoning,
-                attachment: false,
-                modalities: { input: ["text"], output: ["text"] },
+                ...Object.fromEntries(FALLBACK_MODELS.map((m) => [m.id, defFromFallback(m)])),
+                // Real catalog from the active DuMate account (metadata only).
+                // Falls back to the last snapshot / shipped reference when the
+                // desktop config is gone.
+                ...loadModels({ stateDir: input.directory }),
               },
-            ]),
+              // Live gateway catalog, last: it is the one source that cannot go
+              // stale (issue #14). Null when signed out or offline.
+              await discoverModels().catch(() => null),
+            ),
           ),
-          // Real catalog from the active DuMate account (metadata only).
-          // Falls back to the last snapshot / shipped reference when the
-          // desktop config is gone. User-added models stay last and win.
-          ...loadModels({ stateDir: input.directory }),
           ...(was.models ?? {}),
         },
       }
+      // Sync the loader's trust with the *current* effective config: keys
+      // recorded here are rebuilt from scratch on every call, so a model the
+      // host (or user) removed stops being trusted immediately instead of
+      // lingering in the set (GPT-REVIEW-V050-R2 任务二).
+      customModelKeys.clear()
+      for (const key of Object.keys(was.models ?? {})) customModelKeys.add(String(key))
+      customVersion++
     },
 
     provider: {
       id: PROVIDER_ID,
-      async models(provider) {
+      // Live catalog when the gateway answers; the auto-routing aliases in
+      // FALLBACK_MODELS keep the provider usable when it does not.
+      async models(provider, { auth } = {}) {
+        if (auth?.type === "oauth" && Array.isArray(auth.cookies) && auth.cookies.length) {
+          try {
+            const { token } = await fetchGatewayToken(cookieHeaderOf(auth.cookies))
+            const pairs = await listGatewayModels(token)
+            if (pairs.length) return Object.fromEntries(pairs)
+          } catch {
+            // fall through to the static list
+          }
+        }
         return provider.models
       },
     },
@@ -488,6 +734,42 @@ export const DuMatePlugin = async (input = {}) => {
           }
         }
         const cookies = auth.cookies
+        // v0.5.0: identity headers the cloud gateway expects (dumate2api's web
+        // chain sends exactly these; without them some models 400 with
+        // "required headers invalid"). Real accountId when the auth record
+        // carries a sane one, "global" otherwise — never a caller-supplied value.
+        const accountId = looksLikeBceAccount(auth.accountId) && !String(auth.accountId).startsWith(SEAT_FALLBACK_PREFIX)
+          ? String(auth.accountId)
+          : "global"
+        // Trusted model names for routing: Map of normalized lookup key ->
+        // canonical API ID (the catalog's original casing — the outbound ID is
+        // never recased, see routeModel). Includes the host-registered user
+        // models so 0.4.0-era custom models keep working. Unknown names are
+        // rejected explicitly — silently rerouting a picked model would break
+        // model identity.
+        //
+        // Rebuilt lazily whenever config() changed the effective model set:
+        // a deleted model loses trust on the next request, not the next
+        // sign-in (GPT-REVIEW-V050-R2 任务二).
+        let trusted = null
+        let trustedVersion = -1
+        const ensureTrusted = () => {
+          if (trusted && trustedVersion === customVersion) return trusted
+          const next = new Map()
+          for (const id of [
+            ...FALLBACK_MODELS.map((m) => m.id),
+            ...Object.keys(loadModels({ stateDir: input.directory })),
+            ...liveModelIds,
+            ...customModelKeys,
+          ]) {
+            const key = String(id).toLowerCase()
+            if (!next.has(key)) next.set(key, String(id))
+          }
+          trusted = next
+          trustedVersion = customVersion
+          return trusted
+        }
+        const capsFile = capsPath({ stateDir: input.directory })
         return {
           baseURL: GATEWAY_BASE,
           apiKey: "dumate",
@@ -508,9 +790,45 @@ export const DuMatePlugin = async (input = {}) => {
                 { status: 400, headers: { "Content-Type": "application/json" } },
               )
             }
+            // magpie-only headers (X-Magpie-*) must never travel upstream; the
+            // effort header is consumed into the body below, the rest are dropped.
+            const inbound = new Headers(init?.headers ?? req?.headers ?? {})
+            const headerEffort = inbound.get("x-magpie-effort") ?? ""
+            for (const h of [...inbound.keys()]) {
+              if (h.startsWith("x-magpie-")) inbound.delete(h)
+            }
             let bodyText = init?.body
             if (bodyText === undefined && req) bodyText = await req.clone().text()
-            bodyText = normalizeReasoningBody(bodyText)
+            // Unified request transform: parse ONCE, then route → reasoning →
+            // budget, then serialize ONCE. Anything that is not a JSON object
+            // travels byte-for-byte unchanged.
+            let outboundModel = ""
+            let routeNote = null
+            try {
+              const parsed = JSON.parse(bodyText)
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                const routed = routeModel(parsed.model, ensureTrusted())
+                if (!routed) {
+                  return new Response(
+                    JSON.stringify({ error: { message: `未知模型 ${String(parsed.model).slice(0, 80)}：不在当前 DuMate 可信模型清单内，已拒绝调用（不做静默改写）`, type: "invalid_request_error" } }),
+                    { status: 400, headers: { "Content-Type": "application/json" } },
+                  )
+                }
+                const originalModel = String(parsed.model)
+                outboundModel = routed.outbound
+                // Diagnose every real rewrite: replacement, [1M] suffix, and
+                // case-equivalent names resolved to their canonical ID.
+                if (originalModel !== outboundModel) {
+                  routeNote = `${originalModel}=>${outboundModel}`
+                }
+                parsed.model = routed.outbound
+                applyReasoning(parsed, pickEffort(parsed, headerEffort))
+                applyBudget(parsed, { env: process.env, caps: loadCaps(capsFile) })
+                bodyText = JSON.stringify(parsed)
+              }
+            } catch {
+              // bodyText is not JSON (or not readable as one) — passthrough.
+            }
             let cred
             try {
               cred = await fetchGatewayToken(cookieHeaderOf(cookies))
@@ -521,9 +839,18 @@ export const DuMatePlugin = async (input = {}) => {
                 { status: expired ? 401 : 502, headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": expired ? "expired" : "kept" } },
               )
             }
-            const headers = new Headers(init?.headers ?? req?.headers)
+            const headers = inbound
             headers.set("Authorization", `Bearer ${cred.token}`)
             headers.set("Content-Type", "application/json")
+            headers.set("X-Dumate-Client-Type", "web")
+            headers.set("X-Dumate-Account-Id", accountId)
+            // Issue #13: some model backends (qwen4-max and friends) verify the
+            // desktop device pair — a fabricated device id is rejected exactly
+            // like a missing one, so only the app's real value ever goes out.
+            headers.set("X-Dumate-Prd-Source", "personal")
+            const deviceId = gatewayDeviceId()
+            if (deviceId) headers.set("X-Dumate-Device-Id", deviceId)
+            else headers.delete("X-Dumate-Device-Id")
             headers.delete("x-api-key")
             headers.delete("content-length")
             const res = await fetch(req ? req.url : input, {
@@ -542,6 +869,41 @@ export const DuMatePlugin = async (input = {}) => {
                 JSON.stringify({ error: { message: "DuMate gateway token 已失效并清除缓存，请重试或重新登录", type: "authentication_error" } }),
                 { status: 401, headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "expired" } },
               )
+            }
+            // 400 with a max_tokens range error → learn the cap for the
+            // outbound model via a streaming side-channel (GPT-REVIEW-V050-R3):
+            // the body's original bytes pass through a TransformStream untouched
+            // (byte fidelity even for invalid UTF-8 and single multi-MB chunks —
+            // nothing is staged for learning beyond an 8 KiB sample), total
+            // bytes are counted and learning is abandoned past LEARN_READ_CAP,
+            // and the write happens only after the caller fully consumes the
+            // response. No clone(), no pre-read blocking, no decode→re-encode.
+            if (res.status === 400 && outboundModel) {
+              const declared = Number(res.headers.get("content-length") ?? "0")
+              if (!(Number.isFinite(declared) && declared > LEARN_READ_CAP) && res.body) {
+                const headers = new Headers(res.headers)
+                headers.delete("content-length")
+                const body = tapLearningStream(res, {
+                  onLearn: (cap) => {
+                    try { saveCap(capsFile, outboundModel, cap, Date.now()) } catch {
+                      // Read-only store or transient FS failure — degrade silently.
+                    }
+                  },
+                })
+                return new Response(body, { status: 400, statusText: res.statusText, headers })
+              }
+              return res
+            }
+            if (routeNote) {
+              // Tag the response without buffering it: streaming bodies pass
+              // through as a stream, only the header set is amended.
+              try {
+                const echoed = new Headers(res.headers)
+                echoed.set("X-Magpie-Dumate-Route", routeNote)
+                return new Response(res.body, { status: res.status, statusText: res.statusText, headers: echoed })
+              } catch {
+                return res
+              }
             }
             return res
           },
@@ -580,30 +942,69 @@ export const DuMatePlugin = async (input = {}) => {
           const used = parseFloat(overview.usedPoints) || 0
           const packs = [...(overview.subscription ?? []), ...(overview.incremental ?? [])]
           let soonest = null
+          const daily = new Map()
           for (const p of packs) {
-            if (p?.status !== "active") continue
+            // An active pack can be partly spent. Its own remainder, never
+            // its face value, is what can still expire.
+            const remaining = Math.max(0, (parseFloat(p?.totalPoints) || 0) - (parseFloat(p?.usedPoints) || 0))
             // expireDate can be null on never-expiring packs — Number(null)*1000
             // would yield 1970, so guard it.
-            const expMs = p.expireDate == null ? NaN : Number(p.expireDate) * 1000
+            const expMs = p?.expireDate == null ? NaN : Number(p.expireDate) * 1000
+            if (p?.source === "daily_login_grant" && Number.isFinite(expMs) && expMs > 0) {
+              const d = daily.get(expMs) ?? { ms: expMs, used: 0, total: 0, remaining: 0 }
+              d.used += parseFloat(p?.usedPoints) || 0
+              d.total += parseFloat(p?.totalPoints) || 0
+              d.remaining += remaining
+              daily.set(expMs, d)
+            }
+            if (p?.status !== "active" || remaining <= 0) continue
             if (!Number.isFinite(expMs) || expMs <= 0) continue
-            if (!soonest || expMs < soonest.ms) soonest = { ms: expMs, points: parseFloat(p.totalPoints) || 0 }
+            if (!soonest || expMs < soonest.ms) soonest = { ms: expMs, points: remaining }
+            else if (expMs === soonest.ms) soonest.points += remaining
+          }
+          const windows = []
+          if (daily.size) {
+            const d = [...daily.values()].sort((a, b) => a.ms - b.ms)[0]
+            windows.push({
+              name: "Daily login",
+              used: d.total > 0 ? (100 * d.used) / d.total : 0,
+              display: `${d.used.toFixed(2)} / ${d.total.toFixed(2)} · 今日剩 ${d.remaining.toFixed(2)}`,
+              amount: d.used,
+              limit: d.total,
+              unit: "points",
+              ...(d.remaining > 0 ? { runsOutAt: new Date(d.ms).toISOString(), runsOut: d.remaining } : {}),
+              // This is a view of packs already included in Points, not an
+              // additional balance or a second pool for routing to count.
+              aside: true,
+            })
+          }
+          windows.push({
+            name: "Points",
+            used: total > 0 ? (100 * used) / total : 0,
+            display: `${used.toFixed(2)} / ${total.toFixed(2)}`,
+            amount: used,
+            limit: total,
+            // PR#10: Magpie only books daily credit use for a recognized unit;
+            // a generic quota yields no such row.
+            unit: "credits",
+            ...(soonest
+              ? { runsOutAt: new Date(soonest.ms).toISOString(), runsOut: Math.min(Math.max(0, total - used), soonest.points) }
+              : {}),
+          })
+          // PR#8: the soonest expiry as its own text row (Beijing time).
+          if (soonest) {
+            windows.push({
+              name: "最近到期",
+              used: 0,
+              display: `${formatBeijingDateTime(soonest.ms)} (${Math.min(Math.max(0, total - used), soonest.points).toFixed(2)} 积分)`,
+              text: true,
+              runsOutAt: new Date(soonest.ms).toISOString(),
+            })
           }
           return {
             plan: info && info.totalTimes ? `已签到 ${info.totalTimes} 天` : "Free",
             balance: `${(total - used).toFixed(2)} 积分`,
-            windows: [
-              {
-                name: "Points",
-                used: total > 0 ? (100 * used) / total : 0,
-                display: `${used.toFixed(2)} / ${total.toFixed(2)}`,
-                amount: used,
-                limit: total,
-                unit: "points",
-                ...(soonest
-                  ? { runsOutAt: new Date(soonest.ms).toISOString(), runsOut: Math.min(total - used, soonest.points) }
-                  : {}),
-              },
-            ],
+            windows,
             user: auth.name || auth.accountId || "DuMate",
             signIn: "kept",
           }
@@ -653,6 +1054,7 @@ export const DuMatePlugin = async (input = {}) => {
           if (before?.hasIssued === true) {
             return {
               outcome: "done",
+              until: beijingDayTurn(),
               message: `今日已签到（累计 ${cardText(before.totalTimes) || "?"} 天）`,
             }
           }
@@ -672,13 +1074,18 @@ export const DuMatePlugin = async (input = {}) => {
             return {
               outcome: "claimed",
               ...(delta ? { credit: delta } : {}),
+              until: beijingDayTurn(),
               message: `签到成功${delta ? ` +${delta} 积分` : ""}（累计 ${cardText(after.totalTimes) || "?"} 天）`,
             }
           }
           // The POST went through but the ledger shows nothing yet. Saying
           // "claimed" would be a claim we cannot back; `inactive` is the honest
           // outcome, and the host re-asks later in the day.
-          return { outcome: "inactive", message: "签到请求已提交，但今日积分尚未到账（可能延迟，稍后自动重试）" }
+          return {
+            outcome: "inactive",
+            until: beijingDayTurn(),
+            message: "签到请求已提交，但今日积分尚未到账（可能延迟，稍后自动重试）",
+          }
         } catch (e) {
           return {
             outcome: "failed",
@@ -710,7 +1117,7 @@ export const DuMatePlugin = async (input = {}) => {
                 refresh: "",
                 expires: 0,
                 source: "desktop",
-                accountId: d.accountId || PROVIDER_NAME,
+                accountId: seatAccountId({ bceAccountId: d.accountId, name: d.name, cookies: d.cookies }),
                 name: d.name || "",
                 cookies: d.cookies,
               }
@@ -750,7 +1157,7 @@ export const DuMatePlugin = async (input = {}) => {
                 refresh: "",
                 expires: 0,
                 source: "browser",
-                accountId: String(info?.bceAccountId ?? PROVIDER_NAME),
+                accountId: seatAccountId({ bceAccountId: info?.bceAccountId, name: info?.displayName, cookies }),
                 name: String(info?.displayName ?? ""),
                 cookies,
               }
@@ -783,7 +1190,7 @@ export const DuMatePlugin = async (input = {}) => {
                 refresh: "",
                 expires: 0,
                 source: "manual",
-                accountId: String(info?.bceAccountId ?? PROVIDER_NAME),
+                accountId: seatAccountId({ bceAccountId: info?.bceAccountId, name: info?.displayName, cookies }),
                 name: String(info?.displayName ?? ""),
                 cookies,
               }
@@ -799,6 +1206,11 @@ export default DuMatePlugin
 
 // Test hooks: pure helpers exported for unit tests (no network).
 export const _internal = {
+  seatAccountId,
+  noteLiveCatalog,
+  liveModelIds,
+  withLiveCatalog,
+  readDeviceId,
   parseCookieString,
   buildCookieHeader,
   extractCsrfToken,
@@ -809,4 +1221,5 @@ export const _internal = {
   iconFromBundle,
   currentUserAgent,
   readDesktopAppVersion,
+  beijingDayTurn,
 }
