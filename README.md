@@ -387,7 +387,7 @@ TTL 7 天，损坏自愈，分析窗有界 8KB）。只学习不重试：本版�
   （模型输出上限缓存，0600，目录 0700）。两者都只有元数据——不含 Cookie、token、
   apiKey、prompt 或任何 endpoint；`index.mjs` 依然零写文件调用，全部写盘收敛在
   `budget.mjs`/`models.mjs`，「插件只读 DuMate 登录态」的承诺不变。
-- 五个出站请求（token/积分/企业 token ×3 + 聊天 + `/models`）都用 `redirect: "manual"`：绝不带 Cookie / gateway token
+- 五处出站请求（`consoleGet` / `consolePost`（token、积分、签到）、企业端点 `/user_token`、聊天、`/models`）都用 `redirect: "manual"`：绝不带 Cookie / gateway token
   跟随重定向，同时保留 3xx 响应并判为登录失效。直接用 `redirect: "error"` 会让坏凭据
   退化成普通 502、丢掉 `signIn=expired`——这个回归是本次全量测试抓到后修掉的。
   聊天请求还校验目标必须是官方 chat 端点，其他地址返回 400。
