@@ -6,19 +6,19 @@ OpenCode & Magpie provider plugin for **Baidu DuMate（百度搭子，qianfan �
 `dumate/model-text`（智能路由）等模型，调用消耗 DuMate 积分。
 企业版（企业工作台账号）同样支持，见下文「企业版」。
 
-## 当前版本：0.6.0（2026-12-23）
+## 当前版本：0.6.1（2026-12-25）
 
-本次已把社区 **11 个 PR / 13 个 issue** 全部整合进 `main`，主要包括：
+本次修复官方把每日签到拆成 **Web/手机端 + PC 端** 后，插件只领一端或在
+`hasIssued=true` 时提前 `done` 的问题：
 
-- **企业版接入**（#20）：企业工作台 Cookie 登录、企业 token 端点隔离、`X-Dumate-Prd-Source: enterprise`；
-- **桌面请求头补齐**（#19）：解决 glm-54 / gpt-6-astra / minimax-m4 的 400 `required headers invalid`；
-- **模型权限过滤**（#24）：按账号 `/models` 清单过滤，403 `model_access_denied` 不再反复撞；
-- **签到版本门禁**（#21）：`dumate-version` + 动态跟随桌面端版本，修复 410105；
-- **合并社区修复**：macOS 登录路径、实时模型目录、别名去重、每日积分包 / 今日用量 / 最近到期、
-  预算钳制与模型路由、多账号顶号、设备头等；
-- **测试与结构**：测试统一收进 `tests/`，发布包只含 11 个运行时文件。
+- Web/PC 两个官方 origin 独立 `GET → 按状态 POST → GET`，任一端到账即聚合为 `claimed`；
+- Cookie 按目标 hostname 过滤，不跨 origin 发送；两个 origin 都携带动态 `dumate-version` 与
+  `X-Dumate-Client-Type: desktop`，Web 保留浏览器 UA/Origin/Referer 且不伪造设备 ID；
+- `issuedToast` 明确提示另一端可领时继续处理另一端；`410105` 作为版本门禁错误，
+  验证码/风控/登录过期立即停止；
+- 新增双端离线回归套件，覆盖部分领取、Cookie 隔离、重复调用与负差额等场景。
 
-完整条目（含 PR / issue 编号）见下方[变更记录](#变更记录)。
+0.6.0 已把社区 **11 个 PR / 13 个 issue** 整合进 `main`；完整历史见下方[变更记录](#变更记录)。
 
 ## 功能
 
@@ -40,7 +40,8 @@ OpenCode & Magpie provider plugin for **Baidu DuMate（百度搭子，qianfan �
   `X-Dumate-Account-Id` 与 `csrftoken`，均取自当前登录态/本机客户端，缺失不编造）；模型名路由
   （`[1M]` 后缀剥离、`glm-5→glm-53` 版本替代带诊断头、未知模型显式拒绝）；
   `max_tokens` 预算钳制与 400 上限自学习（见「预算钳制与模型路由」）。
-- **每日签到**：magpie `checkin` hook，自动领取每日登录积分（数额以接口差额实时计算，Settings → Usage → Plugins 开关）。
+- **每日签到（双端）**：magpie `checkin` hook 分别处理 Web/手机端与 PC 端官方入口，
+  两端独立判断、独立领取，积分只按 `totalPoints` 前后差额计算（Settings → Usage → Plugins 开关）。
 - **余额展示**：magpie `usage` hook，在 Usage 页显示剩余/总积分、最近到期积分包；
   额度窗口按 Magpie 的 credits 形状上报，Usage 卡片还会显示「每天用掉的积分」。
 - **四种登录方式**：
@@ -166,6 +167,34 @@ nothing is installed"），所以以后改 `index.mjs` 只要重载就生效，�
 
 登录后 Cookie 过期时（约几周）：方式 1 重新执行 `magpie plugin login dumate` 即可（若 DuMate 客户端重新登录过，插件 refresh 会自动跟随新 Cookie）；方式 2/3 需重新复制粘贴。
 
+## 每日签到（双端）
+
+官方当前把每日登录积分拆成两个独立入口：
+
+| 端 | Origin | 所需 Cookie | 请求形态 |
+|---|---|---|---|
+| Web/手机端 | `https://dumate.baidu.com` | `BDUSS` | 动态 `dumate-version`、`X-Dumate-Client-Type: desktop`（浏览器 UA/Origin/Referer） |
+| PC 端 | `https://console.bce.baidu.com` | `bce-sessionid` + `bce-user-info`（csrftoken） | 动态 `dumate-version`、`X-Dumate-Client-Type: desktop` |
+
+2026-12-25 受控实测确认：Web origin 使用 `X-Dumate-Client-Type: web` + `dumate-version: 1.0.0`
+POST 会返回 `410105`。Baidu 当前门禁要求两个 origin 都携带动态 `dumate-version` 和
+`X-Dumate-Client-Type: desktop`；Web 仍保留浏览器 UA/Origin/Referer，不伪造 Device-ID，也不重试或切换二次请求。
+
+规则与限制：
+
+- 两端各自执行 `GET loginBonusInfo → 按 hasIssued 决定是否 POST loginBonus → GET 复核`；
+  每次 `checkin` 每端最多 POST 一次，不自动重试或绕过风控。
+- 一端的 `hasIssued=true` 不代表另一端已领。`issuedToast` 明确提示另一端点可领时继续处理；
+  两端均有可用 Cookie 时永远分别检查，不因单端已完成而提前结束。
+- Cookie 只发送给域名匹配的 hostname；没有域名信息的 Cookie 不外发。只有 `BDUSS` 时只走 Web，
+  只有 console 会话时只走 PC；缺少 PC csrf 或提示中另一端的 Cookie 时会明确失败，不误报 `done`。
+- 任一端确认到账即返回 `claimed`，全部完成返回 `done`，全部失败返回 `failed`；部分失败会在
+  `message` 中按端分别说明。只有所有结果均为 `done`/`claimed` 且没有未解决的跨端提示时才设置
+  北京时间次日零点 `until`；`inactive`、状态未确认或部分失败都保持可重试，不锁到次日。
+- `410105` 映射为版本门禁错误，不标记登录失效；验证码、风控或登录过期会立即停止本次签到。
+- 不依赖本机安装 PC 客户端，也不生成或伪造设备 ID。Web 请求形态来自公开客户端实现的交叉核对，
+  本次补丁只做离线 mock 验证，未使用真实账号调用接口。
+
 ## 企业版
 
 企业版走的是企业工作台（`https://<slug>.dumate.cn` 这类租户域名），Cookie 与个人版
@@ -208,8 +237,8 @@ magpie plugin options magpie-dumate '{"enterpriseBase":"https://<slug>.dumate.cn
 测试全部在 `tests/` 目录（`tests/run-tests.mjs` 是统一入口，`tests/tools/` 放脱敏与验收工具；根目录只放运行时文件）。
 
 ```bash
-node tests/run-tests.mjs --quick   # 27 个离线套件，不联网不耗积分（约 2 分钟）
-node tests/run-tests.mjs           # 全部 39 套件（真实调用网关，消耗少量积分）
+node tests/run-tests.mjs --quick   # 28 个离线套件，不联网不耗积分（约 2 分钟）
+node tests/run-tests.mjs           # 全部 40 套件（真实调用网关，消耗少量积分）
 node tests/run-tests.mjs test-smoke test-stress   # 只跑指定套件
 node tests/run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（秒级）
 ```
@@ -230,6 +259,7 @@ node tests/run-tests.mjs --quick test-unit test-static   # 只跑指定离线套
 | test-static | 代码走查：缓存/头清理/泄漏面/失败信息 |
 | test-config-edge | config/models hook 契约与幂等 |
 | test-checkin-branches | checkin 五分支（fetch mock） |
+| test-checkin-dual-end | Web/PC 双端签到、部分领取、Cookie 隔离与错误门禁（全离线 mock） |
 | test-desktop-paths | 桌面登录路径矩阵 + auth.json 容错 |
 | test-macos-paths | 三平台路径 / 覆盖优先级 / 激活账号定位 / 目录注入防护 |
 | test-model-catalog | 模型元数据隔离 / 别名去重 / 快照回退 / 推理白名单与档位矩阵（含头部档位） |
@@ -379,7 +409,7 @@ TTL 7 天，损坏自愈，分析窗有界 8KB）。只学习不重试：本版�
   （账号键优先取 accountId/name，缺失时用 Cookie 头的 SHA-256 前 16 位，不可逆）；
   `index.mjs` 依然零写文件调用，全部写盘收敛在 `budget.mjs`/`models.mjs`，
   「插件只读 DuMate 登录态」的承诺不变。
-- 五处出站请求（`consoleGet` / `consolePost`（token、积分、签到）、企业端点 `/user_token`、聊天、`/models`）都用 `redirect: "manual"`：绝不带 Cookie / gateway token
+- 所有出站请求（`consoleGet`、双端 `checkinRequest`、企业端点 `/user_token`、聊天、`/models`）都用 `redirect: "manual"`：绝不带 Cookie / gateway token
   跟随重定向，同时保留 3xx 响应并判为登录失效。直接用 `redirect: "error"` 会让坏凭据
   退化成普通 502、丢掉 `signIn=expired`——这个回归是本次全量测试抓到后修掉的。
   聊天请求还校验目标必须是官方 chat 端点，其他地址返回 400。
@@ -392,12 +422,30 @@ TTL 7 天，损坏自愈，分析窗有界 8KB）。只学习不重试：本版�
 |---|---|---|
 | `/api/dumate/app/token/get` | GET | Cookie → gateway token（约 14h 有效） |
 | `/api/dumate/points/quota_overview` | GET | 积分总览 |
-| `/api/dumate/points/loginBonusInfo` | GET | 签到状态 |
-| `/api/dumate/points/loginBonus` | POST | 领签到积分（需域名过滤 Cookie + csrftoken 头 + `dumate-version` / `X-Dumate-Client-Type` 版本头） |
+| `/api/dumate/points/loginBonusInfo` | GET | Web/PC 双端签到状态（分别请求 `dumate.baidu.com` 与 `console.bce.baidu.com`） |
+| `/api/dumate/points/loginBonus` | POST | 双端独立领取（域名过滤 Cookie；两个 origin 都带动态版本/desktop 头，PC 额外带 csrftoken） |
 | `/api/dumate/user/info` | GET | 账号信息（登录验证） |
 | `dumate-svc.baidu.com/gateway/apis/v1/chat/completions` | POST | 模型调用（消耗积分） |
 
 ## 变更记录
+
+### 0.6.1（2026-12-25 双端签到修复）
+
+- **双端独立领取**：新增 `https://dumate.baidu.com` Web/手机端 profile，与 PC console 各自执行
+  `GET → POST → GET`；不再用单端 `hasIssued` 短路整天，Web 已领 200 时会继续尝试 PC 的 300。
+- **Cookie 隔离**：签到 Cookie 按目标 hostname 过滤，无域 Cookie 不外发；只有 BDUSS 或只有 console
+  会话时分别只走可用端，缺少 PC csrf 时明确失败。
+- **请求形态**：2026-12-25 受控实测确认 Web origin 的 `web` + `1.0.0` 头仍会返回 `410105`，
+  因此两个 origin 都改为动态 `dumate-version` + `X-Dumate-Client-Type: desktop`；Web 保留浏览器
+  UA/Origin/Referer，不伪造设备 ID，也不重试或切换二次请求。
+- **结果聚合**：任一端到账为 `claimed`，全部完成为 `done`，全部失败为 `failed`；部分失败按端说明，
+  积分只按 `totalPoints` 差额计算，负差额不产生负 credit。
+- **`until` 语义**：只有所有结果均为 `done`/`claimed` 且无未解决的跨端提示时才返回北京时间次日零点；
+  `inactive`、after GET 失败、after 仍未到账或部分失败都不锁到次日，保持可重试。
+- **错误门禁**：`410105` 映射为版本门禁且不标记登录失效；验证码/风控/登录过期立即停止，不自动重试。
+- **测试与文档**：新增 `test-checkin-dual-end` 离线套件，覆盖双端未领、部分领取、PC 先领、两端已领、
+  单端成功/失败、无差额、缺 csrf、410105、验证码 HTML、Cookie 域隔离、PC/Web 头、重复调用、负差额、
+  未知文案、解析失败、部分失败与 done + inactive 不锁次日；版本号升至 0.6.1。
 
 ### 0.6.0（2026-12-23 整合社区全部 PR 与 issue 修复）
 

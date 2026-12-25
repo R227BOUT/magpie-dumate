@@ -30,7 +30,7 @@ try {
     { name: "good", value: "1", domain: ".baidu.com" },
   ]
   const seat = { type: "oauth", cookies: dirty, source: "manual" }
-  // cookieHeaderOf 直接拼（buildCookieHeader 只在 consolePost 用）——验证 header 生成不抛
+  // cookieHeaderOf 直接拼（buildCookieHeader 只在双端签到请求中用）——验证 header 生成不抛
   const l = await hooks.auth.loader(async () => seat)
   const realFetch = globalThis.fetch
   let capturedHeader = ""

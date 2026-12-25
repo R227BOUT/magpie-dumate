@@ -2,7 +2,10 @@
 // 真实分支（已签=done）已在前几轮验证；这里把 mock 能逼出来的分支全走一遍。
 import { DuMatePlugin, _internal } from "../index.mjs"
 
-const seat = { type: "oauth", cookies: [{ name: "bce-sessionid", value: "x", domain: ".baidu.com" }], source: "manual" }
+const seat = { type: "oauth", cookies: [
+  { name: "bce-sessionid", value: "x", domain: ".baidu.com" },
+  { name: "bce-user-info", value: "synthetic-csrf", domain: ".baidu.com" },
+], source: "manual" }
 const getAuth = async () => seat
 const ok = (n) => console.log(`  PASS ${n}`)
 const fail = (n, e) => { console.error(`  FAIL ${n}:`, e?.message ?? e); process.exitCode = 1 }
@@ -91,21 +94,23 @@ try {
   ok(`failed + 原因透传（${String(r.message).slice(0, 30)}…）`)
 } catch (e) { fail("POST 失败分支", e) }
 
-console.log("[K4] loginBonusInfo 抛错 + POST 成功 + after 抛错 → inactive（信息不足时不谎报）")
+console.log("[K4] loginBonusInfo 抛错 → failed，且不提交领取")
 try {
+  let posted = false
   const r = await withFetch([["x", () => {}]], async () => {
     globalThis.fetch = async (input) => {
       const url = typeof input === "string" ? input : input.url
       if (url.includes("loginBonusInfo")) throw new Error("info 接口挂了")
-      if (url.includes("loginBonus")) return json({ code: 0, result: true })
+      if (url.includes("loginBonus")) { posted = true; return json({ code: 0, result: true }) }
       throw new Error("no route")
     }
     return hooks.auth.checkin(getAuth)
   })
-  // 前提接口挂了 → 既不知道是否已签、也不知道到账没 → 只能说 inactive
-  if (r.outcome !== "inactive") throw new Error("outcome=" + r.outcome + "（应为 inactive）")
-  if (!/未到账|稍后/.test(r.message ?? "")) throw new Error("message: " + r.message)
-  ok("inactive + 兜底提示（不在证据不足时称领取成功）")
+  // 事前状态未知时不能猜一个“未领取”然后 POST；保留失败让宿主稍后再问。
+  if (r.outcome !== "failed") throw new Error("outcome=" + r.outcome + "（应为 failed）")
+  if (posted) throw new Error("状态未知时仍发出了 loginBonus POST")
+  if (!/info 接口挂了|接口错误|失败/.test(r.message)) throw new Error("message: " + r.message)
+  ok("failed + 不 POST（事前状态未知时不冒险领取）")
 } catch (e) { fail("info 失败兜底", e) }
 
 console.log("[K5] usage 各失败形态的降级（mock）")
@@ -177,7 +182,7 @@ try {
   ok("三个固定日期的日切计算全部正确")
 } catch (e) { fail("beijingDayTurn", e) }
 
-console.log("[K9] done/claimed/inactive 都带 until（宿主据此排程下一次询问）")
+console.log("[K9] done/claimed 带 until；inactive 未确认保持可重试、不带 until")
 try {
   const isIso = (v) => typeof v === "string" && Number.isFinite(Date.parse(v)) && v.endsWith("Z")
   // done 分支
@@ -221,10 +226,10 @@ try {
     }
     return hooks.auth.checkin(getAuth)
   })
-  if (inactive.outcome !== "inactive" || !isIso(inactive.until)) {
+  if (inactive.outcome !== "inactive" || inactive.until !== undefined) {
     throw new Error("inactive until=" + inactive.until)
   }
-  ok("done/claimed/inactive 三分支都带合法 until")
+  ok("done/claimed 带合法 until；inactive 不带 until")
 } catch (e) { fail("until 字段", e) }
 
 console.log(process.exitCode ? "\n== 有失败项 ==" : "\n== 全部通过 ==")

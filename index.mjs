@@ -65,8 +65,11 @@ let deviceIdCache
 const gatewayDeviceId = () => (deviceIdCache ??= readDeviceId())
 
 const CONSOLE_BASE = "https://console.bce.baidu.com"
+const WEB_BASE = "https://dumate.baidu.com"
 const LOGIN_URL = "https://login.bce.baidu.com/?from=oa_dumate&redirect=https%3A%2F%2Fconsole.bce.baidu.com%2F"
 const GATEWAY_BASE = "https://dumate-svc.baidu.com/gateway/apis/v1"
+const CHECKIN_INFO_PATH = "/api/dumate/points/loginBonusInfo"
+const CHECKIN_CLAIM_PATH = "/api/dumate/points/loginBonus"
 
 // Enterprise edition (企业版): signing in happens on the tenant's own workbench
 // host (a <slug>.dumate.cn origin), configured per plugin instance via the
@@ -87,6 +90,13 @@ const UA_ELECTRON_VERSION = "43.1.1"
 
 function buildUserAgent(appVersion = FALLBACK_APP_VERSION) {
   return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) DuMate/${appVersion} Chrome/${UA_CHROME_VERSION} Electron/${UA_ELECTRON_VERSION} Safari/537.36`
+}
+
+// The Web endpoint is the public dumate.baidu.com site, not the Electron
+// console client. Keep its request shape browser-like without inventing a
+// device id or any other per-machine fingerprint.
+function buildWebUserAgent() {
+  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${UA_CHROME_VERSION} Safari/537.36`
 }
 
 function compareSemver(a, b) {
@@ -407,15 +417,17 @@ function readDesktopLogin() {
 // ---- Cookie helpers (replicates DuMate's utils/cookie.js exactly) ----------
 
 // Serialize cookies for a hostname the way DuMate does: domain-filter, strip
-// quotes, re-quote values containing : | ; = or spaces. POST endpoints reject
-// the request ("登录凭证已过期") when the header is built any other way.
+// quotes, re-quote values containing : | ; = or spaces. A cookie without a
+// domain cannot be attributed to either official origin, so it is never sent.
+function cookieMatchesHostname(cookie, hostname) {
+  if (!cookie || typeof cookie.name !== "string" || typeof cookie.domain !== "string" || !cookie.domain) return false
+  const domain = cookie.domain.startsWith(".") ? cookie.domain.slice(1) : cookie.domain
+  return !!hostname && (hostname === domain || hostname.endsWith("." + domain))
+}
+
 function buildCookieHeader(cookies, hostname) {
-  const matched = cookies.filter((c) => {
-    if (!c.domain) return true
-    const domain = c.domain.startsWith(".") ? c.domain.slice(1) : c.domain
-    return hostname === domain || hostname.endsWith("." + domain)
-  })
-  return matched
+  return (Array.isArray(cookies) ? cookies : [])
+    .filter((c) => cookieMatchesHostname(c, hostname))
     .map((c) => {
       let val = String(c.value ?? "").replace(/^["']+|["']+$/g, "")
       if (/[:|;=\s]/.test(val)) val = `"${val}"`
@@ -426,12 +438,7 @@ function buildCookieHeader(cookies, hostname) {
 
 // csrftoken comes from the bce-user-info cookie value for the target host.
 function extractCsrfToken(cookies, hostname) {
-  const hit = cookies.find((c) => {
-    if (c.name !== "bce-user-info") return false
-    if (!hostname || !c.domain) return false
-    const domain = c.domain.startsWith(".") ? c.domain.slice(1) : c.domain
-    return hostname === domain || hostname.endsWith("." + domain)
-  })
+  const hit = (Array.isArray(cookies) ? cookies : []).find((c) => c?.name === "bce-user-info" && cookieMatchesHostname(c, hostname))
   return hit ? String(hit.value ?? "").replace(/^["']+|["']+$/g, "") : ""
 }
 
@@ -559,39 +566,196 @@ async function consoleGet(path, cookieStr) {
   return payload?.result
 }
 
-// POST needs domain-filtered cookies + csrftoken header + XHR headers.
-async function consolePost(path, body, cookies) {
-  const cookieStr = buildCookieHeader(cookies, "console.bce.baidu.com")
-  const csrftoken = extractCsrfToken(cookies, "console.bce.baidu.com")
-  const res = await fetch(`${CONSOLE_BASE}${path}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Requested-With": "XMLHttpRequest",
-      Origin: CONSOLE_BASE,
-      Referer: `${CONSOLE_BASE}/`,
-      Cookie: cookieStr,
-      csrftoken,
-      "User-Agent": currentUserAgent(),
+// ---- Dual-end daily check-in ------------------------------------------------
+
+// The activity splits the daily grant between the public Web/mobile site and
+// the PC console. They are independent ledgers: hasIssued on one origin says
+// nothing about the other. Keep the two profiles fixed to official origins; no
+// user-configurable URL and no fabricated device id. Baidu's current version
+// gate requires the same dynamic version/desktop headers on both origins.
+const CHECKIN_PROFILES = [
+  {
+    id: "web",
+    label: "Web 端",
+    base: WEB_BASE,
+    hostname: "dumate.baidu.com",
+    requiredCookies: ["BDUSS"],
+    headers: () => ({
+      "User-Agent": buildWebUserAgent(),
+      Accept: "application/json",
+      Origin: WEB_BASE,
+      Referer: `${WEB_BASE}/app`,
       "dumate-version": readDesktopAppVersion(),
       "X-Dumate-Client-Type": "desktop",
+    }),
+  },
+  {
+    id: "pc",
+    label: "PC 端",
+    base: CONSOLE_BASE,
+    hostname: "console.bce.baidu.com",
+    requiredCookies: ["bce-sessionid", "bce-user-info"],
+    headers: () => ({
+      "User-Agent": currentUserAgent(),
       Accept: "application/json",
-    },
-    body: JSON.stringify(body ?? {}),
-    redirect: "manual",
-    signal: AbortSignal.timeout(20_000),
-  })
-  if (res.status >= 300 && res.status < 400) throw htmlSignInError()
+      Referer: `${CONSOLE_BASE}/`,
+      "dumate-version": readDesktopAppVersion(),
+      "X-Dumate-Client-Type": "desktop",
+    }),
+  },
+]
+
+const checkinMessageText = (value) => {
+  if (typeof value === "string") return value
+  if (value && typeof value === "object") {
+    if (typeof value.global === "string") return value.global
+    const first = Object.values(value).find((v) => typeof v === "string")
+    if (first) return first
+  }
+  return ""
+}
+
+function checkinExpiredError() {
+  const err = htmlSignInError()
+  err.stop = true
+  return err
+}
+
+function checkinRiskError(detail) {
+  const err = new Error(`DuMate 签到被验证码或风控拦截${detail ? `：${cardText(detail, 160)}` : ""}，已停止后续签到`)
+  err.stop = true
+  err.riskControl = true
+  return err
+}
+
+function checkinVersionGateError() {
+  const err = new Error("DuMate 签到版本门禁拒绝（410105）：请更新百度搭子客户端或插件版本")
+  err.versionGate = true
+  return err
+}
+
+async function checkinRequest(profile, path, cookies, { method = "GET", body, deadline } = {}) {
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) {
+    const err = new Error("签到超时，稍后自动重试")
+    err.stop = true
+    throw err
+  }
+  const headers = {
+    Cookie: buildCookieHeader(cookies, profile.hostname),
+    ...profile.headers(),
+  }
+  if (method === "POST") {
+    headers["Content-Type"] = "application/json"
+    headers.Origin = profile.base
+    if (profile.id === "pc") {
+      headers["X-Requested-With"] = "XMLHttpRequest"
+      headers.csrftoken = extractCsrfToken(cookies, profile.hostname)
+    }
+  }
+  let res
+  try {
+    res = await fetch(`${profile.base}${path}`, {
+      method,
+      ...(method === "POST" ? { body: JSON.stringify(body ?? {}) } : {}),
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(Math.min(20_000, remaining)),
+    })
+  } catch (e) {
+    if (e?.name === "AbortError" || e?.name === "TimeoutError") {
+      const err = new Error("签到超时，稍后自动重试")
+      err.stop = true
+      throw err
+    }
+    throw e
+  }
+  if (res.status >= 300 && res.status < 400) throw checkinExpiredError()
+  if (res.status === 401) throw checkinExpiredError()
   const text = await res.text()
   let payload = null
   try { payload = JSON.parse(text) } catch {}
   if (payload === null || typeof payload !== "object") {
-    if (/登录|login|<!DOCTYPE|<html/i.test(text.slice(0, 500))) throw htmlSignInError()
-    throw new Error(`DuMate console HTTP ${res.status} 非 JSON 响应`)
+    const sample = text.slice(0, 500)
+    if (/验证码|风控|安全验证|captcha|risk\s*control/i.test(sample)) throw checkinRiskError()
+    if (res.status < 500 && /登录|login/i.test(sample)) throw checkinExpiredError()
+    throw new Error(`DuMate ${profile.label} HTTP ${res.status} 非 JSON 响应`)
   }
-  if (!res.ok) throw new Error(`DuMate console HTTP ${res.status}`)
-  if (payload?.code !== 0 || payload?.success === false) throw consoleError(payload, `code=${payload?.code}`)
+  const detail = checkinMessageText(payload?.message)
+  if (/验证码|风控|安全验证|captcha|risk\s*control/i.test(detail)) throw checkinRiskError(detail)
+  if (/登录凭证|重新登录|login/i.test(detail)) throw checkinExpiredError()
+  if (res.status === 429) throw checkinRiskError(detail)
+  if (Number(payload?.code) === 410105) throw checkinVersionGateError()
+  if (!res.ok) throw new Error(`DuMate ${profile.label} HTTP ${res.status}${detail ? `：${cardText(detail, 160)}` : ""}`)
+  if (payload?.code !== 0 || payload?.success === false) {
+    throw new Error(`DuMate ${profile.label} 接口错误: ${cardText(detail, 160) || `code=${payload?.code}`}`)
+  }
   return payload?.result
+}
+
+function parseCheckinState(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || typeof value.hasIssued !== "boolean") return null
+  const rawPoints = value.totalPoints
+  const points = rawPoints == null || rawPoints === "" ? NaN : Number(rawPoints)
+  return {
+    hasIssued: value.hasIssued,
+    totalPoints: Number.isFinite(points) ? points : null,
+    totalTimes: value.totalTimes,
+    issuedToast: checkinMessageText(value.issuedToast),
+    entranceText: checkinMessageText(value.entranceText),
+  }
+}
+
+function otherCheckinEnd(state) {
+  const text = `${state.issuedToast} ${state.entranceText}`
+  if (/(?:前往|去|打开|登录|使用|在).{0,16}(?:PC|桌面)(?:端|客户端)?|(?:PC|桌面)(?:端|客户端)?.{0,16}(?:再领|领取|签到)/i.test(text)) return "pc"
+  if (/(?:前往|去|打开|登录|使用|在).{0,16}(?:Web|网页|网站|手机|移动)(?:端|网站)?|(?:Web|网页|网站|手机|移动)(?:端|网站)?.{0,16}(?:再领|领取|签到)/i.test(text)) return "web"
+  return ""
+}
+
+function checkinAvailability(profile, cookies) {
+  const matched = (Array.isArray(cookies) ? cookies : []).filter((c) => cookieMatchesHostname(c, profile.hostname))
+  const missing = profile.requiredCookies.filter((name) =>
+    !matched.some((c) => c.name === name && String(c.value ?? "").trim()),
+  )
+  return { profile, cookies: matched, missing }
+}
+
+async function claimCheckinEnd(end, deadline) {
+  const before = parseCheckinState(await checkinRequest(end.profile, CHECKIN_INFO_PATH, end.cookies, { deadline }))
+  if (!before) {
+    return { outcome: "failed", message: "签到状态解析失败（缺少布尔 hasIssued），未提交领取" }
+  }
+  if (before.hasIssued) {
+    return {
+      outcome: "done",
+      message: `今日已签到（累计 ${cardText(before.totalTimes) || "?"} 天）`,
+      pendingOther: otherCheckinEnd(before),
+    }
+  }
+  await checkinRequest(end.profile, CHECKIN_CLAIM_PATH, end.cookies, { method: "POST", body: {}, deadline })
+  let after
+  try {
+    after = parseCheckinState(await checkinRequest(end.profile, CHECKIN_INFO_PATH, end.cookies, { deadline }))
+  } catch (e) {
+    if (e?.stop) throw e
+    return { outcome: "inactive", message: `签到请求已提交，但状态确认失败：${cardText(e?.message) || "请稍后重试"}` }
+  }
+  if (!after) {
+    return { outcome: "inactive", message: "签到请求已提交，但状态解析失败，今日积分尚未确认到账" }
+  }
+  if (!after.hasIssued) {
+    return { outcome: "inactive", message: "签到请求已提交，但今日积分尚未到账（可能延迟，稍后自动重试）" }
+  }
+  const delta = before.totalPoints !== null && after.totalPoints !== null
+    ? Math.max(0, Math.round(after.totalPoints - before.totalPoints))
+    : 0
+  return {
+    outcome: "claimed",
+    ...(delta ? { credit: delta } : {}),
+    message: `签到成功${delta ? ` +${delta} 积分` : ""}（累计 ${cardText(after.totalTimes) || "?"} 天）`,
+    pendingOther: otherCheckinEnd(after),
+  }
 }
 
 // GET against an arbitrary {base}{path} with the raw cookie header, for the
@@ -1260,52 +1424,69 @@ export const DuMatePlugin = async (input = {}, options = {}) => {
         const deadline = Date.now() + CHECKIN_BUDGET_MS
         try {
           const cookies = await consoleCookies(auth)
-          const header = cookieHeaderOf(cookies)
-          // hasIssued=true means today's bonus already landed. Read it before
-          // touching the endpoint so "claimed now" is told apart from
-          // "claimed hours ago".
-          let before = null
-          try {
-            before = await consoleGet("/api/dumate/points/loginBonusInfo", header)
-          } catch (e) {
-            // A dead session here is worth reporting, not swallowing: the POST
-            // below would fail with a vaguer message.
-            if (e?.signIn === "expired") throw e
-          }
-          if (before?.hasIssued === true) {
+          const ends = CHECKIN_PROFILES.map((profile) => checkinAvailability(profile, cookies))
+          const eligible = ends.filter((end) => !end.missing.length)
+          if (!eligible.length) {
             return {
-              outcome: "done",
-              until: beijingDayTurn(),
-              message: `今日已签到（累计 ${cardText(before.totalTimes) || "?"} 天）`,
+              outcome: "failed",
+              message: ends.map((end) => `${end.profile.label}：缺少 ${end.missing.join(" / ")} Cookie`).join("；"),
             }
           }
-          if (Date.now() >= deadline) {
-            return { outcome: "failed", message: "签到超时，稍后自动重试" }
-          }
-          const beforePoints = parseFloat(before?.totalPoints ?? "0") || 0
-          await consolePost("/api/dumate/points/loginBonus", {}, cookies)
-          let after = null
-          try {
-            after = await consoleGet("/api/dumate/points/loginBonusInfo", header)
-          } catch {}
-          if (after?.hasIssued === true) {
-            // Credit is derived from the actual delta, not hardcoded (+500 today
-            // but the amount has changed before and may change again).
-            const delta = Math.max(0, Math.round((parseFloat(after.totalPoints ?? "0") || 0) - beforePoints))
-            return {
-              outcome: "claimed",
-              ...(delta ? { credit: delta } : {}),
-              until: beijingDayTurn(),
-              message: `签到成功${delta ? ` +${delta} 积分` : ""}（累计 ${cardText(after.totalTimes) || "?"} 天）`,
+
+          const results = []
+          for (const end of eligible) {
+            let result
+            try {
+              result = await claimCheckinEnd(end, deadline)
+            } catch (e) {
+              result = {
+                outcome: "failed",
+                message: cardText(e?.message) || "签到失败",
+                ...(e?.signIn === "expired" ? { signIn: "expired" } : {}),
+                ...(e?.versionGate ? { versionGate: true } : {}),
+                ...(e?.riskControl ? { riskControl: true } : {}),
+                ...(e?.stop ? { stop: true } : {}),
+              }
             }
+            results.push({ ...end, ...result })
+
+            // A completed end can explicitly point at the other end. If that
+            // end has no usable cookies, do not report the whole day as done.
+            if (result.pendingOther) {
+              const other = ends.find((candidate) => candidate.profile.id === result.pendingOther)
+              if (other?.missing.length && !results.some((r) => r.profile.id === other.profile.id)) {
+                results.push({
+                  ...other,
+                  outcome: "failed",
+                  message: `缺少 ${other.missing.join(" / ")} Cookie，无法领取提示中的另一端积分`,
+                })
+              }
+            }
+            // Login expiry, captcha/risk control, and budget exhaustion are
+            // terminal for this run. Never retry or switch shapes to bypass.
+            if (result.stop) break
           }
-          // The POST went through but the ledger shows nothing yet. Saying
-          // "claimed" would be a claim we cannot back; `inactive` is the honest
-          // outcome, and the host re-asks later in the day.
+
+          const anyClaimed = results.some((r) => r.outcome === "claimed")
+          const unresolvedHint = results.some((r) => r.pendingOther && !results.some((other) =>
+            other.profile.id === r.pendingOther && (other.outcome === "done" || other.outcome === "claimed"),
+          ))
+          const allDone = results.every((r) => r.outcome === "done") && !unresolvedHint
+          const allFailed = results.every((r) => r.outcome === "failed")
+          const anyFailed = results.some((r) => r.outcome === "failed")
+          const allConfirmed = results.every((r) => r.outcome === "done" || r.outcome === "claimed") && !unresolvedHint
+          const outcome = anyClaimed ? "claimed" : allDone ? "done" : allFailed || anyFailed ? "failed" : "inactive"
+          const credit = results.reduce((sum, r) => sum + (Number.isFinite(r.credit) ? r.credit : 0), 0)
           return {
-            outcome: "inactive",
-            until: beijingDayTurn(),
-            message: "签到请求已提交，但今日积分尚未到账（可能延迟，稍后自动重试）",
+            outcome,
+            ...(credit ? { credit } : {}),
+            // Only a fully confirmed day is locked until the next Beijing reset.
+            // Inactive, unconfirmed, and partial-failure results stay retryable.
+            ...(allConfirmed ? { until: beijingDayTurn() } : {}),
+            message: results.map((r) => `${r.profile.label}：${r.message}`).join("；"),
+            ...(results.some((r) => r.signIn === "expired") ? { signIn: "expired" } : {}),
+            ...(results.some((r) => r.versionGate) ? { versionGate: true } : {}),
+            ...(results.some((r) => r.riskControl) ? { riskControl: true } : {}),
           }
         } catch (e) {
           return {
