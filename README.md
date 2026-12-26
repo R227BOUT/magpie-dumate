@@ -6,19 +6,15 @@ OpenCode & Magpie provider plugin for **Baidu DuMate（百度搭子，qianfan �
 `dumate/model-text`（智能路由）等模型，调用消耗 DuMate 积分。
 企业版（企业工作台账号）同样支持，见下文「企业版」。
 
-## 当前版本：0.6.0（2026-12-23）
+## 当前版本：0.6.1（2026-12-26）
 
-本次已把社区 **11 个 PR / 13 个 issue** 全部整合进 `main`，主要包括：
+- **DeepSeek 等 `model-tm-*` 恢复显示**（issue #28）：tm 档位是真实对话模型，不再被当成内部任务路由过滤；
+  `model-tm-deepseek` 显示为 DeepSeek，`model-tm-qwen-small` 显示为 Qwen Small。
+- **`channel_denied` 也纳入自动剔除**：与 `model_access_denied` 一样，调用失败一次后从权限缓存移除，不再重复撞。
+- **能否调用仍取决于账号权限**：本机账号直调 `model-tm-deepseek` 仍是 403 `channel_denied`；
+  但 `model-text` / `dm-auto-model/text.L0` 实测后端为 `deepseek-v4.1-flash-low-latency`，DeepSeek 能力可从这两项使用。
 
-- **企业版接入**（#20）：企业工作台 Cookie 登录、企业 token 端点隔离、`X-Dumate-Prd-Source: enterprise`；
-- **桌面请求头补齐**（#19）：解决 glm-54 / gpt-6-astra / minimax-m4 的 400 `required headers invalid`；
-- **模型权限过滤**（#24）：按账号 `/models` 清单过滤，403 `model_access_denied` 不再反复撞；
-- **签到版本门禁**（#21）：`dumate-version` + 动态跟随桌面端版本，修复 410105；
-- **合并社区修复**：macOS 登录路径、实时模型目录、别名去重、每日积分包 / 今日用量 / 最近到期、
-  预算钳制与模型路由、多账号顶号、设备头等；
-- **测试与结构**：测试统一收进 `tests/`，发布包只含 11 个运行时文件。
-
-完整条目（含 PR / issue 编号）见下方[变更记录](#变更记录)。
+0.6.0 的社区整合（11 个 PR / 13 个 issue）见下方[变更记录](#变更记录)。
 
 ## 功能
 
@@ -29,7 +25,8 @@ OpenCode & Magpie provider plugin for **Baidu DuMate（百度搭子，qianfan �
 - **真实模型清单**（0.3.0 起）：从**当前激活账号**的
   `<数据目录>/qianfan_desk_xdg/<账号>/config/opencode/opencode.json` 读取
   `provider.QianfanPersonalQuota.models`，只导入 id / 名称 / 上下文与输出上限 / 输入模态，
-  排除内部任务路由、mock、OCR、向量与重排入口；对重复 API id 去重。纯元数据快照独立保存在
+  排除内部任务路由、mock、OCR、向量与重排入口（`model-tm-*` 例外：tm 档位是真实对话模型，
+  含 DeepSeek；见 0.6.1）；对重复 API id 去重。纯元数据快照独立保存在
   `~/.config/magpie/magpie-dumate/models.snapshot.json`，源文件删除或损坏时用最近一次有效清单，
   新装且无快照时回退包内带日期的参考清单。**清单存在 ≠ 账号有调用权限。**
 - **模型调用**：`https://dumate-svc.baidu.com/gateway/apis/v1/chat/completions`（OpenAI 兼容），
@@ -398,6 +395,23 @@ TTL 7 天，损坏自愈，分析窗有界 8KB）。只学习不重试：本版�
 | `dumate-svc.baidu.com/gateway/apis/v1/chat/completions` | POST | 模型调用（消耗积分） |
 
 ## 变更记录
+
+### 0.6.1（2026-12-26 恢复 DeepSeek 等 model-tm-* 对话模型）
+
+- 🔴 **`model-tm-*` 被误判为内部模型**：`INTERNAL_MODEL_RE` 与 `importModels` 把整个 `model-`
+  前缀当内部任务路由，而 tm 档位（`model-tm-deepseek` / `model-tm-qwen-small`）是**真实对话模型**
+  （`model-tm-deepseek` 实测能出正文；`model-tm-qwen-small` 的后端是 `qwen3.5-35b-a3b`）。
+  结果 DeepSeek 在模型列表里消失（issue #28）。
+- **修复**：tm 档位不再按内部模型过滤；显示名分别标为 `DeepSeek（model-tm-deepseek）` 与
+  `Qwen Small（model-tm-qwen-small）`；实时目录合并时保留本地目录的显示名（不再被空名覆盖）。
+- **`channel_denied` 纳入 403 剔除**：与 `model_access_denied` 一样，调用失败一次后把该模型移出
+  账号权限缓存，后续同步不再展示，避免反复撞同一个不可用入口。
+- **权限仍以账号为准**：本机账号直调 `model-tm-deepseek` 返回 403 `channel_denied`；
+  `deepseek-v41-flash` / `deepseek-v4-pro` 为 403 `model_access_denied`。但
+  `model-text` / `dm-auto-model/text.L0` 的 `X-Dumate-Gw-Realmodel` 实测为
+  `deepseek-v4.1-flash-low-latency-1017`，DeepSeek 后端可用。
+- **测试**：`test-model-permissions` 新增 P6（tm 导入 / 显示名 / 权限保留 / `channel_denied` 剔除）。
+- 版本号升至 0.6.1。
 
 ### 0.6.0（2026-12-23 整合社区全部 PR 与 issue 修复）
 

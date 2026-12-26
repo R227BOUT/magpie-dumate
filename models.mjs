@@ -40,6 +40,17 @@ function readJson(path) {
   return JSON.parse(readFileSync(path, "utf8"))
 }
 
+// `model-tm-*` are real chat models (tm entries; model-tm-deepseek answers
+// with body text, model-tm-qwen-small maps to qwen3.5-35b-a3b), unlike the
+// routing/followup/aiassist `model-*` internals. Excluding the whole prefix
+// hid DeepSeek from the picker (issue #28).
+const CHAT_MODEL_DISPLAY_NAMES = Object.freeze({
+  "model-tm-deepseek": "DeepSeek（model-tm-deepseek）",
+  "model-tm-qwen-small": "Qwen Small（model-tm-qwen-small）",
+})
+const isInternalDesktopKey = (key) =>
+  key.startsWith("model-") && key !== "model-text" && !/^model-tm-[\w.-]+$/i.test(key)
+
 // Only model metadata crosses this boundary. Endpoints, apiKey, headers,
 // plugins, commands and permissions from the source config are never copied.
 export function importModels(config) {
@@ -52,7 +63,7 @@ export function importModels(config) {
     if (!validId(key) || !validId(id) || !value || typeof value !== "object") continue
     // Internal task routers, mocks, OCR, embeddings, rerankers and the
     // dedicated image generator are not chat entries.
-    if ((key.startsWith("model-") && key !== "model-text") ||
+    if (isInternalDesktopKey(key) ||
         /(?:embedding|reranker|ocr|^llm-mock$|^dumate-image)/i.test(key)) {
       excluded++
       continue
@@ -71,7 +82,7 @@ export function importModels(config) {
     models[key] = {
       id,
       // e.g. the old "glm-5" key actually calls "model-text".
-      name: key === id ? key : `${key} (API: ${id})`,
+      name: CHAT_MODEL_DISPLAY_NAMES[key] || (key === id ? key : `${key} (API: ${id})`),
       limit: { context, output },
       tool_call: value.tool_call !== false,
       // The registry's own thinking/capabilities fields are untrusted: the

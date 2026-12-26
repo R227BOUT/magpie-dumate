@@ -21,7 +21,13 @@ mkdirSync(join(stateDir, "magpie-dumate"), { recursive: true })
 const mkModel = (id, name) => ({ id, name, limit: { context: 192000, output: 32000 }, tool_call: true, reasoning: false, attachment: false, modalities: { input: ["text"], output: ["text"] } })
 writeFileSync(join(stateDir, "magpie-dumate", "models.snapshot.json"), JSON.stringify({
   schema: 1,
-  models: { "kimi-k31": mkModel("kimi-k31", "Kimi"), "glm-54": mkModel("glm-54", "GLM-5.4"), "model-text": mkModel("model-text", "DuMate Auto") },
+  models: {
+    "kimi-k31": mkModel("kimi-k31", "Kimi"),
+    "glm-54": mkModel("glm-54", "GLM-5.4"),
+    "model-text": mkModel("model-text", "DuMate Auto"),
+    "model-tm-deepseek": mkModel("model-tm-deepseek", "DeepSeek"),
+    "model-tm-qwen-small": mkModel("model-tm-qwen-small", "Qwen Small"),
+  },
 }))
 const opts = { stateDir }
 // 测试隔离：不读本机真实桌面端目录（否则账号目录里的模型会改变第一方目录与信任清单）。
@@ -116,6 +122,44 @@ try {
   if (readAllowedStore(opts)?.accounts?.["acct-c"]?.ids?.length !== 2) throw new Error("没落盘")
   ok("拉取并写入 acct-c")
 } catch (e) { fail("P5", e) }
+
+console.log("[P6] model-tm-* 是真对话模型；channel_denied 也会剔除")
+try {
+  const { importModels } = await import("../models.mjs")
+  const cat = importModels({ provider: { QianfanPersonalQuota: { models: {
+    "model-tm-deepseek": mkModel("model-tm-deepseek", "DeepSeek"),
+    "model-tm-qwen-small": mkModel("model-tm-qwen-small", "Qwen Small"),
+    "model-routing": mkModel("model-routing", "内部路由"),
+  } } } })
+  if (!cat.models["model-tm-deepseek"] || cat.models["model-tm-deepseek"].name !== "DeepSeek（model-tm-deepseek）") {
+    throw new Error("model-tm-deepseek 未作为对话模型导入或显示名不对: " + JSON.stringify(cat.models["model-tm-deepseek"]))
+  }
+  if (!cat.models["model-tm-qwen-small"]) throw new Error("model-tm-qwen-small 被误删")
+  if (cat.models["model-routing"]) throw new Error("内部 model-routing 不该被导入")
+
+  rmSync(join(stateDir, "magpie-dumate", "models.allowed.json"), { force: true })
+  saveAllowedModels("acct-tm", ["model-tm-deepseek", "model-text"], opts)
+  const kept = filterAllowedModels({ "model-tm-deepseek": { id: "model-tm-deepseek" }, "model-text": { id: "model-text" } }, opts)
+  if (!kept["model-tm-deepseek"]) throw new Error("权限清单里的 model-tm-deepseek 被过滤")
+
+  rmSync(join(stateDir, "magpie-dumate", "models.allowed.json"), { force: true })
+  saveAllowedModels("acct-tm2", ["model-text", "kimi-k31"], opts)
+  const hooks = await DuMatePlugin({ directory: stateDir })
+  globalThis.fetch = async (input) => {
+    const url = typeof input === "string" ? input : input?.url ?? ""
+    if (url.includes("token/get")) return new Response(JSON.stringify({ code: 0, result: { token: "t", expired_at: new Date(Date.now() + 3600_000).toISOString() } }), { status: 200 })
+    if (url.endsWith("/chat/completions")) {
+      return new Response(JSON.stringify({ error: { code: "channel_denied", message: "Access denied. 当前入口无权访问该接口。" } }), { status: 403 })
+    }
+    return new Response("{}", { status: 200 })
+  }
+  const seat = { type: "oauth", cookies: [{ name: "bce-sessionid", value: "p6", domain: ".baidu.com" }], accountId: "acct-tm2", source: "manual" }
+  const l = await hooks.auth.loader(async () => seat)
+  const r = await l.fetch(GW, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: "model-text", messages: [{ role: "user", content: "x" }] }) })
+  if (r.status !== 403) throw new Error("channel_denied 403 没透传")
+  if (readAllowedStore(opts)?.accounts?.["acct-tm2"]?.ids?.includes("model-text")) throw new Error("channel_denied 未从缓存剔除")
+  ok("tm 模型导入/显示名正确；channel_denied 透传并剔除")
+} catch (e) { fail("P6", e) } finally { globalThis.fetch = realFetch }
 
 globalThis.fetch = realFetch
 console.log(process.exitCode ? "\n== 有失败项 ==" : "\n== 全部通过 ==")

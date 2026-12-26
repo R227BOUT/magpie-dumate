@@ -160,7 +160,16 @@ export function noteLiveCatalog(models) {
 }
 
 const INTERNAL_MODEL_RE =
-  /^(model-(routing|routing2|followup|ppt-validate|artifact-validate|meeting-notes|reason-summary|wiki|gui-use|aiassist|coding-routing|mm|mm-fallback|tm-.+)|qianfan-ocr|llm-mock|qwen2\.5-vl|qwen3-embedding|qwen3-reranker|dumate-image.*)/i
+  /^(model-(routing|routing2|followup|ppt-validate|artifact-validate|meeting-notes|reason-summary|wiki|gui-use|aiassist|coding-routing|mm|mm-fallback)|qianfan-ocr|llm-mock|qwen2\.5-vl|qwen3-embedding|qwen3-reranker|dumate-image.*)/i
+
+// `model-tm-*` is NOT an internal router: tm entries are real chat models
+// (MiraiHub's catalog.py, 2026-12-23: model-tm-deepseek answers with body
+// text, model-tm-qwen-small maps to qwen3.5-35b-a3b). Filtering the whole
+// `model-` prefix hid DeepSeek from the picker (issue #28).
+const CHAT_MODEL_DISPLAY_NAMES = Object.freeze({
+  "model-tm-deepseek": "DeepSeek（model-tm-deepseek）",
+  "model-tm-qwen-small": "Qwen Small（model-tm-qwen-small）",
+})
 
 function isChatModel(id) {
   return !!id && !INTERNAL_MODEL_RE.test(String(id))
@@ -169,7 +178,7 @@ function isChatModel(id) {
 function modelDefFromGateway(m) {
   const input = Array.isArray(m?.modalities?.input) && m.modalities.input.length ? m.modalities.input : ["text"]
   return {
-    name: m?.name || m?.id,
+    name: CHAT_MODEL_DISPLAY_NAMES[m?.id] || m?.name || m?.id,
     limit: { context: m?.limit?.input ?? 200_000, output: m?.limit?.output ?? 32_000 },
     tool_call: true,
     reasoning: true,
@@ -218,7 +227,7 @@ function withLiveCatalog(catalog, live) {
     const known = merged[m.id]
     const fresh = defFromFallback(m)
     merged[m.id] = known
-      ? { ...known, ...fresh, reasoning: known.reasoning || fresh.reasoning, ...(known.variants ? { variants: known.variants } : {}) }
+      ? { ...known, ...fresh, name: known.name || fresh.name, reasoning: known.reasoning || fresh.reasoning, ...(known.variants ? { variants: known.variants } : {}) }
       : fresh
   }
   return merged
@@ -1040,12 +1049,12 @@ export const DuMatePlugin = async (input = {}, options = {}) => {
               )
             }
             if (res.status === 403) {
-              // model_access_denied: the account is fine, this model is not in
-              // its gateway list. Drop it from the cached list so the next
-              // sync stops offering it.
+              // model_access_denied / channel_denied: the account is fine, this
+              // model is not callable through this entry. Drop it from the
+              // cached list so the next sync stops offering it.
               try {
                 const peek = await res.clone().text()
-                if (/model_access_denied/i.test(peek)) {
+                if (/model_access_denied|channel_denied/i.test(peek)) {
                   let requested = ""
                   try {
                     const text = typeof bodyText === "string" ? bodyText : new TextDecoder().decode(bodyText)
