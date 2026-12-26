@@ -6,13 +6,16 @@ OpenCode & Magpie provider plugin for **Baidu DuMate（百度搭子，qianfan �
 `dumate/model-text`（智能路由）等模型，调用消耗 DuMate 积分。
 企业版（企业工作台账号）同样支持，见下文「企业版」。
 
-## 当前版本：0.6.1（2026-12-26）
+## 当前版本：0.6.2（2026-12-26）
 
+- **`model-text` / `dm-auto-model/text.L0` 实际后端就是 DeepSeek V4.1 Flash**：2026-12-26 实测
+  `X-Dumate-Gw-Realmodel: deepseek-v4.1-flash-low-latency-1017`；模型列表里已把这两个入口的显示名
+  标成「智能路由（DeepSeek V4.1 Flash 后端）」/「自动路由 L0（DeepSeek V4.1 Flash 后端）」。
 - **DeepSeek 等 `model-tm-*` 恢复显示**（issue #28）：tm 档位是真实对话模型，不再被当成内部任务路由过滤；
   `model-tm-deepseek` 显示为 DeepSeek，`model-tm-qwen-small` 显示为 Qwen Small。
 - **`channel_denied` 也纳入自动剔除**：与 `model_access_denied` 一样，调用失败一次后从权限缓存移除，不再重复撞。
-- **能否调用仍取决于账号权限**：本机账号直调 `model-tm-deepseek` 仍是 403 `channel_denied`；
-  但 `model-text` / `dm-auto-model/text.L0` 实测后端为 `deepseek-v4.1-flash-low-latency`，DeepSeek 能力可从这两项使用。
+- **能否直调仍取决于账号权限**：本机账号直调 `model-tm-deepseek` 仍是 403 `channel_denied`；
+  想用 DeepSeek 能力，直接选 `model-text` 或 `dm-auto-model/text.L0` 即可。
 
 0.6.0 的社区整合（11 个 PR / 13 个 issue）见下方[变更记录](#变更记录)。
 
@@ -273,10 +276,15 @@ node tests/run-tests.mjs --quick test-unit test-static   # 只跑指定离线套
 
 1. **固定回退表**（没有 DuMate、没有快照时的保底，provider 仍能注册）：
 
-   | ID | 说明 |
-   |---|---|
-   | `model-text` | 智能路由（桌面端同款默认，网关自动选择上游） |
-   | `dm-auto-model/text.L0` | Auto L0 路由 |
+   | ID | 说明 | 实际后端（2026-12-26 实测） |
+   |---|---|---|
+   | `model-text` | 智能路由（桌面端同款默认） | **DeepSeek V4.1 Flash**（`deepseek-v4.1-flash-low-latency-1017`） |
+   | `dm-auto-model/text.L0` | Auto L0 路由 | **DeepSeek V4.1 Flash**（同上） |
+
+   也就是说：**想要 DeepSeek，直接选 `model-text` 或 `dm-auto-model/text.L0` 就行**；
+   它们不是"另一个模型"，当前后端就是 DeepSeek V4.1 Flash。自动路由可能随上游调整，
+   以响应头 `X-Dumate-Gw-Realmodel` 为准。L1/L2 档不是 DeepSeek：参考实现实测
+   `text.L1` → kimi-k3、`text.L2` → qwen3.8-max（本机未逐一复测）。
 
 2. **真实清单**（0.3.0 起）：当前激活账号 `opencode.json` 里的对话入口，带真实
    `limit.context` / `limit.output` 与输入模态。显示名可能只是别名（例如旧配置的
@@ -395,6 +403,18 @@ TTL 7 天，损坏自愈，分析窗有界 8KB）。只学习不重试：本版�
 | `dumate-svc.baidu.com/gateway/apis/v1/chat/completions` | POST | 模型调用（消耗积分） |
 
 ## 变更记录
+
+### 0.6.2（2026-12-26 明示 model-text / text.L0 的 DeepSeek 后端）
+
+- **把"实际后端"写进显示名**：`model-text` → `智能路由（DeepSeek V4.1 Flash 后端）`，
+  `dm-auto-model/text.L0` → `自动路由 L0（DeepSeek V4.1 Flash 后端）`。此前只叫 model-text /
+  Auto L0，用户不知道这就是 DeepSeek（issue #28 的另一半误解）。
+- **依据**：2026-12-26 对本机账号实测，两个入口的响应头均为
+  `X-Dumate-Gw-Realmodel: deepseek-v4.1-flash-low-latency-1017`；`model-tm-deepseek` 直调为
+  403 `channel_denied`，`deepseek-v41-flash` / `deepseek-v4-pro` 为 403 `model_access_denied`。
+- README 模型表补「实际后端」列，并写明 L0 = DeepSeek、L1/L2 不是（参考实现实测
+  `text.L1` → kimi-k3、`text.L2` → qwen3.8-max；本机未逐一复测）。
+- `test-model-permissions` P6 增加显示名断言；版本号升至 0.6.2。
 
 ### 0.6.1（2026-12-26 恢复 DeepSeek 等 model-tm-* 对话模型）
 

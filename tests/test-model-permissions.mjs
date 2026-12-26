@@ -127,10 +127,14 @@ console.log("[P6] model-tm-* 是真对话模型；channel_denied 也会剔除")
 try {
   const { importModels } = await import("../models.mjs")
   const cat = importModels({ provider: { QianfanPersonalQuota: { models: {
+    "model-text": mkModel("model-text", "DuMate Auto"),
+    "dm-auto-model/text.L0": mkModel("dm-auto-model/text.L0", "Auto L0"),
     "model-tm-deepseek": mkModel("model-tm-deepseek", "DeepSeek"),
     "model-tm-qwen-small": mkModel("model-tm-qwen-small", "Qwen Small"),
     "model-routing": mkModel("model-routing", "内部路由"),
   } } } })
+  if (!cat.models["model-text"].name.includes("DeepSeek")) throw new Error("model-text 显示名未标 DeepSeek 后端")
+  if (!cat.models["dm-auto-model/text.L0"].name.includes("DeepSeek")) throw new Error("text.L0 显示名未标 DeepSeek 后端")
   if (!cat.models["model-tm-deepseek"] || cat.models["model-tm-deepseek"].name !== "DeepSeek（model-tm-deepseek）") {
     throw new Error("model-tm-deepseek 未作为对话模型导入或显示名不对: " + JSON.stringify(cat.models["model-tm-deepseek"]))
   }

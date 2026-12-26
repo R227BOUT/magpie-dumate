@@ -45,6 +45,8 @@ function readJson(path) {
 // routing/followup/aiassist `model-*` internals. Excluding the whole prefix
 // hid DeepSeek from the picker (issue #28).
 const CHAT_MODEL_DISPLAY_NAMES = Object.freeze({
+  "model-text": "智能路由（DeepSeek V4.1 Flash 后端）",
+  "dm-auto-model/text.L0": "自动路由 L0（DeepSeek V4.1 Flash 后端）",
   "model-tm-deepseek": "DeepSeek（model-tm-deepseek）",
   "model-tm-qwen-small": "Qwen Small（model-tm-qwen-small）",
 })
