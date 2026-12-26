@@ -201,9 +201,14 @@ function modelDefFromGateway(m) {
 
 // [id, def] pairs for every chat model the gateway advertises. Throws when the
 // gateway does not answer, so the caller can fall back to FALLBACK_MODELS.
-async function listGatewayModels(token) {
+async function listGatewayModels(token, enterprise = false) {
+  // The gateway authorises /models by product source: an enterprise token is
+  // answered 401 (336100 Incorrect API Key) unless X-Dumate-Prd-Source says
+  // enterprise, so the header is part of the call, not an extra.
+  const headers = { Authorization: `Bearer ${token}`, Accept: "application/json", "User-Agent": currentUserAgent() }
+  if (enterprise) headers["X-Dumate-Prd-Source"] = "enterprise"
   const res = await fetch(`${GATEWAY_BASE}/models`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "User-Agent": currentUserAgent() },
+    headers,
     signal: AbortSignal.timeout(15_000),
   })
   if (!res.ok) throw new Error(`gateway /models HTTP ${res.status}`)
@@ -386,7 +391,17 @@ function iconFromBundle() {
 // Evaluated once at load, in the documented preference order.
 const pluginIcon = iconFromPluginDir() || iconFromDesktopApp() || iconFromBundle()
 
-function readDesktopLogin() {
+function desktopEnterpriseBaseOf(options, auth) {
+  // Desktop login state is enterprise when the client says so. The tenant
+  // workbench host comes from the configured `enterpriseBase` option (verified
+  // https *.dumate.cn), falling back to the client's own enterpriseApiBaseUrl
+  // only after the same validation so a hostile auth.json cannot redirect the
+  // Cookie header to an arbitrary host.
+  if (auth?.activeProviderType !== "enterprise") return ""
+  return enterpriseBaseOf(options) || enterpriseBaseOf({ enterpriseBase: auth?.enterpriseApiBaseUrl })
+}
+
+function readDesktopLogin(options = {}) {
   try {
     const dir = desktopUserDataDir()
     const authPath = join(dir, "auth.json")
@@ -419,6 +434,7 @@ function readDesktopLogin() {
       accountId: String(profile?.bceAccountId ?? ""),
       name: String(profile?.displayName ?? ""),
       source: "desktop",
+      enterpriseBase: desktopEnterpriseBaseOf(options, auth),
     }
   } catch {
     return null
@@ -978,7 +994,7 @@ export const DuMatePlugin = async (input = {}, options = {}) => {
             const tokenEndpoint = enterpriseEndpointOf(auth)
             if (tokenEndpoint === null) throw new Error("enterpriseBase missing")
             const { token } = await fetchGatewayToken(cookieHeaderOf(auth.cookies), tokenEndpoint)
-            const pairs = await listGatewayModels(token)
+            const pairs = await listGatewayModels(token, auth.enterprise === true)
             if (pairs.length) return Object.fromEntries(pairs)
           } catch {
             // fall through to the static list
@@ -997,17 +1013,24 @@ export const DuMatePlugin = async (input = {}, options = {}) => {
         // app: if it re-logged-in, pick up its newer cookies transparently
         // (raccoon-style) instead of forcing a magpie re-login.
         if (auth?.type !== "oauth" || auth.source !== "desktop") return undefined
-        const d = readDesktopLogin()
+        const d = readDesktopLogin(options)
         if (!d) return undefined
         const oldHeader = (auth.cookies ?? []).map((c) => `${c.name}=${c.value}`).join("; ")
         const newHeader = d.cookies.map((c) => `${c.name}=${c.value}`).join("; ")
         if (newHeader === oldHeader) return undefined
+        const isEnterprise = auth?.enterprise === true
         return {
           access: "cookie:" + newHeader,
           refresh: "",
           expires: 0,
           source: "desktop",
-          accountId: d.accountId || auth.accountId,
+          ...(isEnterprise
+            ? {
+                enterprise: true,
+                enterpriseBase: enterpriseBaseOf(auth) || d.enterpriseBase,
+                accountId: "ent:" + String(auth.accountId).replace(/^ent:/, ""),
+              }
+            : { accountId: d.accountId || auth.accountId }),
           name: d.name || auth.name || "",
           cookies: d.cookies,
         }
@@ -1517,11 +1540,40 @@ export const DuMatePlugin = async (input = {}, options = {}) => {
             instructions: "直接复用本机百度搭子客户端的登录态（读取 auth.json + .cookie-key，只读，不写任何文件）。",
             method: "auto",
             async callback() {
-              const d = readDesktopLogin()
+              const d = readDesktopLogin(options)
               if (!d) {
                 return {
                   type: "failed",
                   error: "未检测到本机百度搭子登录态（qianfan-desktop-app/auth.json）。请先安装并登录百度搭子，或改用浏览器登录方式。",
+                }
+              }
+              const entBase = d.enterpriseBase
+              if (entBase) {
+                // The desktop client's active seat is an enterprise tenant. Validate
+                // its cookie against the tenant workbench and give it its own
+                // accountId so it cannot overwrite a personal seat on the same
+                // bceAccountId (mirrors the enterprise cookie method below).
+                let info = null
+                try {
+                  const payload = await endpointGet(entBase + ENTERPRISE_USER_PATH, buildCookieHeader(d.cookies, new URL(entBase).hostname))
+                  info = payload?.result ?? payload
+                } catch (e) {
+                  return {
+                    type: "failed",
+                    error: `企业版桌面登录态验证失败：${e?.message ?? e}。请在百度搭子桌面端重新登录，或改用企业版 Cookie 登录方式。`,
+                  }
+                }
+                return {
+                  type: "success",
+                  access: "cookie:" + d.cookies.map((c) => `${c.name}=${c.value}`).join("; "),
+                  refresh: "",
+                  expires: 0,
+                  source: "desktop",
+                  enterprise: true,
+                  enterpriseBase: entBase,
+                  accountId: "ent:" + String(info?.tenantId || info?.bceAccountId || info?.userId || d.accountId || PROVIDER_NAME),
+                  name: cardText(info?.displayName) || cardText(d.name),
+                  cookies: d.cookies,
                 }
               }
               return {

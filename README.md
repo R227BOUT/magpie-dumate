@@ -239,8 +239,8 @@ magpie plugin options magpie-dumate '{"enterpriseBase":"https://<slug>.dumate.cn
 测试全部在 `tests/` 目录（`tests/run-tests.mjs` 是统一入口，`tests/tools/` 放脱敏与验收工具；根目录只放运行时文件）。
 
 ```bash
-node tests/run-tests.mjs --quick   # 28 个离线套件，不联网不耗积分（约 2 分钟）
-node tests/run-tests.mjs           # 全部 40 套件（真实调用网关，消耗少量积分）
+node tests/run-tests.mjs --quick   # 29 个离线套件，不联网不耗积分（约 2 分钟）
+node tests/run-tests.mjs           # 全部 41 套件（真实调用网关，消耗少量积分）
 node tests/run-tests.mjs test-smoke test-stress   # 只跑指定套件
 node tests/run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（秒级）
 ```
@@ -267,6 +267,7 @@ node tests/run-tests.mjs --quick test-unit test-static   # 只跑指定离线套
 | test-model-catalog | 模型元数据隔离 / 别名去重 / 快照回退 / 推理白名单与档位矩阵（含头部档位） |
 | test-model-permissions | 网关模型权限：/models 缓存 / 合并后过滤 / 403 剔除 |
 | test-enterprise | 企业版：工作台域名校验 / 企业 token 端点隔离 / 企业标记 / usage / checkin / 个人对照 |
+| test-desktop-enterprise | 企业版桌面登录态：enterprise 标记 / `ent:` 账号键 / refresh 保留 / `/models` 企业头 |
 | test-token-lifecycle | token 单飞 / 刷新边界 / 异常形态 |
 | test-delivery-review | 交付链审查（指引/文档/报错/路径） |
 | test-edge-cases | 401 自愈 / windows 计算 / null 字段 / X-Magpie-Effort 头消费 |
