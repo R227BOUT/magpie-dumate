@@ -94,18 +94,19 @@ try {
   ok("网关头：Bearer + 头清理逻辑在位")
 } catch (e) { fail("网关头", e) }
 
-console.log("[H5] 版本门禁哨兵：consoleGet/consolePost 都发 dumate-version 且非硬编码")
+console.log("[H5] 版本门禁哨兵：console GET 与 PC 签到 profile 都发动态 dumate-version + desktop")
 try {
   const srcText = readFileSync(new URL("../index.mjs", import.meta.url), "utf8")
-  const blocks = [...srcText.matchAll(/async function (consoleGet|consolePost)[\s\S]*?headers:\s*\{([\s\S]*?)\n\s*\},/g)]
-  if (blocks.length !== 2) throw new Error(`应匹配到 2 个 console 请求头块，实际 ${blocks.length}`)
-  for (const b of blocks) {
-    const fn = b[1], hs = b[2]
-    if (!hs.includes('"dumate-version"')) throw new Error(`${fn} 缺 dumate-version 头`)
-    if (!hs.includes('"X-Dumate-Client-Type"')) throw new Error(`${fn} 缺 X-Dumate-Client-Type 头`)
-    if (!/readDesktopAppVersion\(\)/.test(hs)) throw new Error(`${fn} 的 dumate-version 未取自动态函数（疑似硬编码）`)
+  const getBlock = srcText.match(/async function consoleGet[\s\S]*?headers:\s*\{([\s\S]*?)\n\s*\},/)?.[1] ?? ""
+  const pcProfile = srcText.match(/id: "pc",[\s\S]*?headers: \(\) => \(\{([\s\S]*?)\n\s*\}\),/)?.[1] ?? ""
+  if (!getBlock) throw new Error("未找到 consoleGet 请求头块")
+  if (!pcProfile) throw new Error("未找到 PC 签到 profile 请求头块")
+  for (const [name, hs] of [["consoleGet", getBlock], ["PC checkin", pcProfile]]) {
+    if (!hs.includes('"dumate-version"')) throw new Error(`${name} 缺 dumate-version 头`)
+    if (!hs.includes('"X-Dumate-Client-Type"')) throw new Error(`${name} 缺 X-Dumate-Client-Type 头`)
+    if (!/readDesktopAppVersion\(\)/.test(hs)) throw new Error(`${name} 的 dumate-version 未取自动态函数（疑似硬编码）`)
   }
-  ok("两个 console 请求均发送动态 dumate-version + X-Dumate-Client-Type")
+  ok("console GET 与 PC 签到均发送动态 dumate-version + X-Dumate-Client-Type")
 } catch (e) { fail("版本门禁哨兵", e) }
 
 server.close()

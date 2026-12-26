@@ -50,7 +50,10 @@ try {
     if (url.includes("loginBonus")) return new Response(JSON.stringify({ code: 0, result: true }), { status: 200 })
     return realFetch(input)
   }
-  const seat = { type: "oauth", cookies: [{ name: "bce-sessionid", value: "g4", domain: ".baidu.com" }], source: "manual" }
+  const seat = { type: "oauth", cookies: [
+    { name: "bce-sessionid", value: "g4", domain: ".baidu.com" },
+    { name: "bce-user-info", value: "synthetic-g4-csrf", domain: ".baidu.com" },
+  ], source: "manual" }
   const c = await hooks.auth.checkin(async () => seat)
   if (c.credit !== 103) throw new Error("credit=" + c.credit + " 应为 103（delta）")
   ok("delta=103 正确（非硬编码 500）")

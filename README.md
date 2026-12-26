@@ -6,18 +6,20 @@ OpenCode & Magpie provider plugin for **Baidu DuMate（百度搭子，qianfan �
 `dumate/model-text`（智能路由）等模型，调用消耗 DuMate 积分。
 企业版（企业工作台账号）同样支持，见下文「企业版」。
 
-## 当前版本：0.6.2（2026-12-26）
+## 当前版本：0.7.0（2026-12-26）
 
-- **`model-text` / `dm-auto-model/text.L0` 实际后端就是 DeepSeek V4.1 Flash**：2026-12-26 实测
-  `X-Dumate-Gw-Realmodel: deepseek-v4.1-flash-low-latency-1017`；模型列表里已把这两个入口的显示名
-  标成「智能路由（DeepSeek V4.1 Flash 后端）」/「自动路由 L0（DeepSeek V4.1 Flash 后端）」。
-- **DeepSeek 等 `model-tm-*` 恢复显示**（issue #28）：tm 档位是真实对话模型，不再被当成内部任务路由过滤；
-  `model-tm-deepseek` 显示为 DeepSeek，`model-tm-qwen-small` 显示为 Qwen Small。
-- **`channel_denied` 也纳入自动剔除**：与 `model_access_denied` 一样，调用失败一次后从权限缓存移除，不再重复撞。
-- **能否直调仍取决于账号权限**：本机账号直调 `model-tm-deepseek` 仍是 403 `channel_denied`；
-  想用 DeepSeek 能力，直接选 `model-text` 或 `dm-auto-model/text.L0` 即可。
+- **双端签到**：官方把每日签到拆成 Web/手机端 + PC 端后，插件现在两端各自独立
+  `GET → POST → GET`；Web 已领 200 会继续领 PC 的 300，Cookie 按 origin 隔离，
+  验证码 / 风控 / 登录过期立即停止。
+- **桌面端企业席位**：桌面客户端登录的是企业租户时，自动按企业席位处理（`ent:` 账号键、
+  企业 token 端点与 `X-Dumate-Prd-Source: enterprise`），不再误当个人席位。
+- **`model-text` / `dm-auto-model/text.L0` 实际后端是 DeepSeek V4.1 Flash**：2026-12-26 实测
+  `X-Dumate-Gw-Realmodel: deepseek-v4.1-flash-low-latency-1017`；显示名已标注。
+- **DeepSeek 等 `model-tm-*` 恢复显示**（#28）；`channel_denied` 也纳入自动剔除。
+- **权限仍以账号为准**：直调 `model-tm-deepseek` 在本机账号仍 403；想用 DeepSeek 选
+  `model-text` / `dm-auto-model/text.L0`。
 
-0.6.0 的社区整合（11 个 PR / 13 个 issue）见下方[变更记录](#变更记录)。
+0.6.x 的社区整合与修复见下方[变更记录](#变更记录)。
 
 ## 功能
 
@@ -40,7 +42,8 @@ OpenCode & Magpie provider plugin for **Baidu DuMate（百度搭子，qianfan �
   `X-Dumate-Account-Id` 与 `csrftoken`，均取自当前登录态/本机客户端，缺失不编造）；模型名路由
   （`[1M]` 后缀剥离、`glm-5→glm-53` 版本替代带诊断头、未知模型显式拒绝）；
   `max_tokens` 预算钳制与 400 上限自学习（见「预算钳制与模型路由」）。
-- **每日签到**：magpie `checkin` hook，自动领取每日登录积分（数额以接口差额实时计算，Settings → Usage → Plugins 开关）。
+- **每日签到（双端）**：magpie `checkin` hook 分别处理 Web/手机端与 PC 端官方入口，
+  两端独立判断、独立领取，积分只按 `totalPoints` 前后差额计算（Settings → Usage → Plugins 开关）。
 - **余额展示**：magpie `usage` hook，在 Usage 页显示剩余/总积分、最近到期积分包；
   额度窗口按 Magpie 的 credits 形状上报，Usage 卡片还会显示「每天用掉的积分」。
 - **四种登录方式**：
@@ -166,6 +169,34 @@ nothing is installed"），所以以后改 `index.mjs` 只要重载就生效，�
 
 登录后 Cookie 过期时（约几周）：方式 1 重新执行 `magpie plugin login dumate` 即可（若 DuMate 客户端重新登录过，插件 refresh 会自动跟随新 Cookie）；方式 2/3 需重新复制粘贴。
 
+## 每日签到（双端）
+
+官方当前把每日登录积分拆成两个独立入口：
+
+| 端 | Origin | 所需 Cookie | 请求形态 |
+|---|---|---|---|
+| Web/手机端 | `https://dumate.baidu.com` | `BDUSS` | 动态 `dumate-version`、`X-Dumate-Client-Type: desktop`（浏览器 UA/Origin/Referer） |
+| PC 端 | `https://console.bce.baidu.com` | `bce-sessionid` + `bce-user-info`（csrftoken） | 动态 `dumate-version`、`X-Dumate-Client-Type: desktop` |
+
+2026-12-25 受控实测确认：Web origin 使用 `X-Dumate-Client-Type: web` + `dumate-version: 1.0.0`
+POST 会返回 `410105`。Baidu 当前门禁要求两个 origin 都携带动态 `dumate-version` 和
+`X-Dumate-Client-Type: desktop`；Web 仍保留浏览器 UA/Origin/Referer，不伪造 Device-ID，也不重试或切换二次请求。
+
+规则与限制：
+
+- 两端各自执行 `GET loginBonusInfo → 按 hasIssued 决定是否 POST loginBonus → GET 复核`；
+  每次 `checkin` 每端最多 POST 一次，不自动重试或绕过风控。
+- 一端的 `hasIssued=true` 不代表另一端已领。`issuedToast` 明确提示另一端点可领时继续处理；
+  两端均有可用 Cookie 时永远分别检查，不因单端已完成而提前结束。
+- Cookie 只发送给域名匹配的 hostname；没有域名信息的 Cookie 不外发。只有 `BDUSS` 时只走 Web，
+  只有 console 会话时只走 PC；缺少 PC csrf 或提示中另一端的 Cookie 时会明确失败，不误报 `done`。
+- 任一端确认到账即返回 `claimed`，全部完成返回 `done`，全部失败返回 `failed`；部分失败会在
+  `message` 中按端分别说明。只有所有结果均为 `done`/`claimed` 且没有未解决的跨端提示时才设置
+  北京时间次日零点 `until`；`inactive`、状态未确认或部分失败都保持可重试，不锁到次日。
+- `410105` 映射为版本门禁错误，不标记登录失效；验证码、风控或登录过期会立即停止本次签到。
+- 不依赖本机安装 PC 客户端，也不生成或伪造设备 ID。Web 请求形态来自公开客户端实现的交叉核对，
+  本次补丁只做离线 mock 验证，未使用真实账号调用接口。
+
 ## 企业版
 
 企业版走的是企业工作台（`https://<slug>.dumate.cn` 这类租户域名），Cookie 与个人版
@@ -208,8 +239,8 @@ magpie plugin options magpie-dumate '{"enterpriseBase":"https://<slug>.dumate.cn
 测试全部在 `tests/` 目录（`tests/run-tests.mjs` 是统一入口，`tests/tools/` 放脱敏与验收工具；根目录只放运行时文件）。
 
 ```bash
-node tests/run-tests.mjs --quick   # 27 个离线套件，不联网不耗积分（约 2 分钟）
-node tests/run-tests.mjs           # 全部 39 套件（真实调用网关，消耗少量积分）
+node tests/run-tests.mjs --quick   # 28 个离线套件，不联网不耗积分（约 2 分钟）
+node tests/run-tests.mjs           # 全部 40 套件（真实调用网关，消耗少量积分）
 node tests/run-tests.mjs test-smoke test-stress   # 只跑指定套件
 node tests/run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（秒级）
 ```
@@ -230,6 +261,7 @@ node tests/run-tests.mjs --quick test-unit test-static   # 只跑指定离线套
 | test-static | 代码走查：缓存/头清理/泄漏面/失败信息 |
 | test-config-edge | config/models hook 契约与幂等 |
 | test-checkin-branches | checkin 五分支（fetch mock） |
+| test-checkin-dual-end | Web/PC 双端签到、部分领取、Cookie 隔离与错误门禁（全离线 mock） |
 | test-desktop-paths | 桌面登录路径矩阵 + auth.json 容错 |
 | test-macos-paths | 三平台路径 / 覆盖优先级 / 激活账号定位 / 目录注入防护 |
 | test-model-catalog | 模型元数据隔离 / 别名去重 / 快照回退 / 推理白名单与档位矩阵（含头部档位） |
@@ -384,7 +416,7 @@ TTL 7 天，损坏自愈，分析窗有界 8KB）。只学习不重试：本版�
   （账号键优先取 accountId/name，缺失时用 Cookie 头的 SHA-256 前 16 位，不可逆）；
   `index.mjs` 依然零写文件调用，全部写盘收敛在 `budget.mjs`/`models.mjs`，
   「插件只读 DuMate 登录态」的承诺不变。
-- 五处出站请求（`consoleGet` / `consolePost`（token、积分、签到）、企业端点 `/user_token`、聊天、`/models`）都用 `redirect: "manual"`：绝不带 Cookie / gateway token
+- 所有出站请求（`consoleGet`、双端 `checkinRequest`、企业端点 `/user_token`、聊天、`/models`）都用 `redirect: "manual"`：绝不带 Cookie / gateway token
   跟随重定向，同时保留 3xx 响应并判为登录失效。直接用 `redirect: "error"` 会让坏凭据
   退化成普通 502、丢掉 `signIn=expired`——这个回归是本次全量测试抓到后修掉的。
   聊天请求还校验目标必须是官方 chat 端点，其他地址返回 400。
@@ -397,42 +429,34 @@ TTL 7 天，损坏自愈，分析窗有界 8KB）。只学习不重试：本版�
 |---|---|---|
 | `/api/dumate/app/token/get` | GET | Cookie → gateway token（约 14h 有效） |
 | `/api/dumate/points/quota_overview` | GET | 积分总览 |
-| `/api/dumate/points/loginBonusInfo` | GET | 签到状态 |
-| `/api/dumate/points/loginBonus` | POST | 领签到积分（需域名过滤 Cookie + csrftoken 头 + `dumate-version` / `X-Dumate-Client-Type` 版本头） |
+| `/api/dumate/points/loginBonusInfo` | GET | Web/PC 双端签到状态（分别请求 `dumate.baidu.com` 与 `console.bce.baidu.com`） |
+| `/api/dumate/points/loginBonus` | POST | 双端独立领取（域名过滤 Cookie；两个 origin 都带动态版本/desktop 头，PC 额外带 csrftoken） |
 | `/api/dumate/user/info` | GET | 账号信息（登录验证） |
 | `dumate-svc.baidu.com/gateway/apis/v1/chat/completions` | POST | 模型调用（消耗积分） |
 
 ## 变更记录
 
+### 0.7.0（2026-12-26 双端签到 + 桌面企业席位）
+
+- **双端签到**（PR #27，作者 `lwj19959632901-alt`）：官方把每日签到拆成 Web/手机端 200 + PC 端 300。
+  插件现在两个固定官方 origin 各自 `GET loginBonusInfo → 按状态 POST loginBonus → GET 复核`；
+  Web 已领 200 时会继续领 PC 的 300，任一端到账聚合为 `claimed`，全部完成才 `done`。
+  Cookie 按目标 hostname 过滤（无域 Cookie 不外发），两端都带动态 `dumate-version` +
+  `X-Dumate-Client-Type: desktop`，Web 保留浏览器 UA/Origin/Referer 且不伪造设备 ID；
+  `410105` 映射为版本门禁，验证码/风控/登录过期立即停止；积分只按 `totalPoints` 差额计算。
+- **桌面企业席位**（PR #29，作者 `Prologue23`）：桌面客户端 `auth.json` 为
+  `activeProviderType: enterprise` 时，自动解析租户域名并校验企业 Cookie，登录结果为
+  `enterprise: true` + `ent:` 账号键；`auth.refresh` 保留企业标记，`/models` 请求带
+  `X-Dumate-Prd-Source: enterprise`，不再把企业席位误当个人席位。
+- **`model-text` / `dm-auto-model/text.L0` 实际后端是 DeepSeek V4.1 Flash**：2026-12-26 实测
+  `X-Dumate-Gw-Realmodel: deepseek-v4.1-flash-low-latency-1017`；显示名已标注。
+- **DeepSeek 等 `model-tm-*` 恢复显示**（#28）：tm 档位不再按内部模型过滤；
+  `channel_denied` 与 `model_access_denied` 一样会被剔除。
+- 测试：`test-checkin-dual-end`（双端签到 24 项）、`test-desktop-enterprise`（企业桌面席位）
+  与既有套件全部通过。
+- 版本号升至 0.7.0。
+
 ### 0.6.2（2026-12-26 明示 model-text / text.L0 的 DeepSeek 后端）
-
-- **把"实际后端"写进显示名**：`model-text` → `智能路由（DeepSeek V4.1 Flash 后端）`，
-  `dm-auto-model/text.L0` → `自动路由 L0（DeepSeek V4.1 Flash 后端）`。此前只叫 model-text /
-  Auto L0，用户不知道这就是 DeepSeek（issue #28 的另一半误解）。
-- **依据**：2026-12-26 对本机账号实测，两个入口的响应头均为
-  `X-Dumate-Gw-Realmodel: deepseek-v4.1-flash-low-latency-1017`；`model-tm-deepseek` 直调为
-  403 `channel_denied`，`deepseek-v41-flash` / `deepseek-v4-pro` 为 403 `model_access_denied`。
-- README 模型表补「实际后端」列，并写明 L0 = DeepSeek、L1/L2 不是（参考实现实测
-  `text.L1` → kimi-k3、`text.L2` → qwen3.8-max；本机未逐一复测）。
-- `test-model-permissions` P6 增加显示名断言；版本号升至 0.6.2。
-
-### 0.6.1（2026-12-26 恢复 DeepSeek 等 model-tm-* 对话模型）
-
-- 🔴 **`model-tm-*` 被误判为内部模型**：`INTERNAL_MODEL_RE` 与 `importModels` 把整个 `model-`
-  前缀当内部任务路由，而 tm 档位（`model-tm-deepseek` / `model-tm-qwen-small`）是**真实对话模型**
-  （`model-tm-deepseek` 实测能出正文；`model-tm-qwen-small` 的后端是 `qwen3.5-35b-a3b`）。
-  结果 DeepSeek 在模型列表里消失（issue #28）。
-- **修复**：tm 档位不再按内部模型过滤；显示名分别标为 `DeepSeek（model-tm-deepseek）` 与
-  `Qwen Small（model-tm-qwen-small）`；实时目录合并时保留本地目录的显示名（不再被空名覆盖）。
-- **`channel_denied` 纳入 403 剔除**：与 `model_access_denied` 一样，调用失败一次后把该模型移出
-  账号权限缓存，后续同步不再展示，避免反复撞同一个不可用入口。
-- **权限仍以账号为准**：本机账号直调 `model-tm-deepseek` 返回 403 `channel_denied`；
-  `deepseek-v41-flash` / `deepseek-v4-pro` 为 403 `model_access_denied`。但
-  `model-text` / `dm-auto-model/text.L0` 的 `X-Dumate-Gw-Realmodel` 实测为
-  `deepseek-v4.1-flash-low-latency-1017`，DeepSeek 后端可用。
-- **测试**：`test-model-permissions` 新增 P6（tm 导入 / 显示名 / 权限保留 / `channel_denied` 剔除）。
-- 版本号升至 0.6.1。
-
 ### 0.6.0（2026-12-23 整合社区全部 PR 与 issue 修复）
 
 以社区集成分支 `WhiCCX0/magpie-dumate@integration/all-prs`（0.5.2）为底，并入全部未合并 PR
